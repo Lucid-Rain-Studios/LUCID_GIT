@@ -1092,6 +1092,7 @@ class GitService {
         const remoteUrl = await this.getRemoteUrl(repoPath)
         await this.withRemote(repoPath, () => execWithProgress([...gitAuthArgs(token, remoteUrl), 'pull', ...reconcile, '--progress'], repoPath, onProgress))
       }
+      onProgress?.({ id: 'pull-verifying', label: 'Checking pull result', status: 'running' })
     })
   }
 
@@ -2398,7 +2399,7 @@ ${lastError}` : '')
 
   async stashList(repoPath: string): Promise<StashEntry[]> {
     const { exitCode, stdout } = await execSafe(
-      ['stash', 'list', '--format=%gd\x1f%gs\x1f%ci'],
+      ['stash', 'list', '--format=%gd\x1f%ci\x1f%H\x1f%P\x1f%gs'],
       repoPath
     )
     if (exitCode !== 0 || !stdout.trim()) return []
@@ -2406,11 +2407,16 @@ ${lastError}` : '')
       .trim()
       .split('\n')
       .map((line, i) => {
-        const [ref, subject, date] = line.split('\x1f')
+        const [ref, date, hash, parents, ...subjectParts] = line.split('\x1f')
+        const subject = subjectParts.join('\x1f')
+        const [baseHash, , untrackedHash] = parents.trim().split(' ')
         const branchMatch = subject?.match(/(?:WIP on|On) ([^:]+):/)
         return {
           index:   i,
           ref:     ref?.trim()     ?? `stash@{${i}}`,
+          hash,
+          baseHash,
+          untrackedHash,
           message: subject?.trim() ?? 'stash',
           branch:  branchMatch?.[1] ?? '',
           date:    date?.trim()    ?? '',
@@ -2494,9 +2500,14 @@ ${lastError}` : '')
   async stashShowFiles(
     repoPath: string,
     ref: string,
-  ): Promise<Array<{ status: string; path: string; oldPath?: string }>> {
+  ): Promise<Array<{ status: string; path: string; oldPath?: string; untracked?: boolean }>> {
     const { stdout } = await exec(['stash', 'show', '--include-untracked', '--name-status', '-z', ref], repoPath)
-    return parseNameStatus(stdout)
+    const files = parseNameStatus(stdout)
+    if (!files.some(file => file.status === 'A')) return files
+
+    const untracked = await exec(['stash', 'show', '--only-untracked', '--name-only', '-z', ref], repoPath)
+    const untrackedPaths = new Set(nulPaths(untracked.stdout))
+    return files.map(file => file.status === 'A' && untrackedPaths.has(file.path) ? { ...file, untracked: true } : file)
   }
 
   /**

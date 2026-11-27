@@ -545,6 +545,8 @@ async function execWithProgressInner(
     })
     registerGitProcess(proc, args, repoPath)
 
+    const subcommand = detectGitSubcommand(args)
+    let pullFilteringFinishedAt: number | undefined
     let stdout = ''
     let stderr = ''
     let lastProgressAt = 0
@@ -582,7 +584,12 @@ async function execWithProgressInner(
       remainder[stream] = flush ? '' : lines.pop() ?? ''
       for (const line of lines) {
         const step = parseGitProgress(line)
-        if (step) emitProgress(step)
+        if (!step) continue
+        emitProgress(step)
+        if (!flush && subcommand === 'pull' && step.id === 'lfs-filter' && step.status === 'done') {
+          pullFilteringFinishedAt = Date.now()
+          emitProgress({ id: 'pull-finishing', label: 'Finishing pull', status: 'running' })
+        }
       }
     }
 
@@ -610,13 +617,19 @@ async function execWithProgressInner(
       scanForProgress('stderr', '', true)
       clearTimeout(progressTimer)
       if (pendingProgress) emitProgress(pendingProgress, true)
+      if (pullFilteringFinishedAt !== undefined) {
+        const elapsed = Date.now() - pullFilteringFinishedAt
+        if (elapsed >= 5_000) {
+          logService.info('git.pull', `Git pull closed ${(elapsed / 1000).toFixed(1)}s after LFS filtering completed (exit ${code ?? 'interrupted'}) in ${repoPath}`)
+        }
+      }
       if (code === 0) {
         resolve({ stdout, stderr })
       } else if (code === null) {
         reject(new Error(`git ${detectGitSubcommand(args)} was interrupted before completing.`))
       } else {
         // LFS writes the blocking paths to stdout and its final error to stderr.
-        const subCmd  = detectGitSubcommand(args)
+        const subCmd  = subcommand
         // `merge --progress` fills stderr with "Updating files" progress while the
         // CONFLICT lines go to stdout; dropping stdout hid real conflicts.
         const output = /cannot update locked files/i.test(stderr) || (/^(?:merge|pull)$/.test(subCmd) && stderr && stdout)

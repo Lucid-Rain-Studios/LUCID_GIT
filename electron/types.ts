@@ -136,6 +136,9 @@ export interface Lock {
 export interface StashEntry {
   index:   number
   ref:     string   // stash@{0}
+  hash:    string
+  baseHash: string
+  untrackedHash?: string
   message: string
   branch:  string
   date:    string   // ISO date string

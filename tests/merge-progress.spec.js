@@ -85,3 +85,29 @@ test('split progress records retain counts and throttled updates arrive while Gi
   await new Promise(resolve => setTimeout(resolve, 100))
   expect(steps).toHaveLength(count)
 })
+
+test('pull shows a finishing phase after LFS filtering and remains pending until Git closes', async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+  const steps = []
+  const api = component('electron/util/dugite-exec.ts', {
+    dugite: { GitProcess: { spawn: () => child } },
+    './git-command': component('electron/util/git-command.ts').exports,
+    '../services/LogService': { logService: { info() {}, error() {} } },
+  }, { process, Buffer }).exports
+  let settled = false
+  const run = api.execWithProgress(['-c', 'pull.rebase=false', 'pull', '--progress'], 'repo', step => {
+    steps.push(step)
+  }).then(() => { settled = true })
+
+  child.stderr.emit('data', Buffer.from('Filtering content: 100% (214/214)\r'))
+  expect(steps.at(-1)).toMatchObject({ id: 'lfs-filter', status: 'running', current: 214, total: 214 })
+  child.stderr.emit('data', Buffer.from('Filtering content: 100% (214/214), 30.37 MiB | 2.23 MiB/s, done.\n'))
+  expect(steps.at(-2)).toMatchObject({ id: 'lfs-filter', status: 'done' })
+  expect(steps.at(-1)).toEqual({ id: 'pull-finishing', label: 'Finishing pull', status: 'running' })
+  await Promise.resolve()
+  expect(settled).toBe(false)
+
+  child.emit('close', 0)
+  await run
+  expect(settled).toBe(true)
+})

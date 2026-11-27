@@ -487,6 +487,131 @@ test('Content Browser previews one read-only graph and shared file actions open 
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
 })
 
+test('stash View renders Blueprint graphs from the captured Git trees', async ({ page }) => {
+  const repo = tmpDir('lg-blueprint-stash-')
+  const web = tmpDir('lg-blueprint-stash-web-')
+  const reader = new BlueprintRevisionService(helper, tmpDir('lg-blueprint-stash-cache-'))
+  const { gitService } = require(path.join(DIST, 'services/GitService'))
+  const copy = (name, source = fixture) => fs.copyFileSync(source, path.join(repo, name))
+  const write = (name, contents) => fs.writeFileSync(path.join(repo, name), contents)
+  git(repo, 'init', '-q')
+  git(repo, 'config', 'user.name', 'Test')
+  git(repo, 'config', 'user.email', 'test@example.com')
+  copy('Changed.uasset', path.join(path.dirname(fixture), 'TestMaterial.uasset'))
+  copy('Old.uasset')
+  copy('Removed.uasset', path.join(path.dirname(fixture), 'TestMaterial.uasset'))
+  write('Notes.txt', 'before\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'base')
+  copy('Changed.uasset')
+  copy('Added.uasset')
+  // Give the addition a distinct blob so Git pairs the exact rename unambiguously.
+  fs.appendFileSync(path.join(repo, 'Added.uasset'), Buffer.from([0]))
+  copy('Untracked.uasset')
+  git(repo, 'add', 'Added.uasset')
+  fs.mkdirSync(path.join(repo, 'Renamed'))
+  git(repo, 'mv', 'Old.uasset', 'Renamed/Old.uasset')
+  git(repo, 'rm', 'Removed.uasset')
+  write('Notes.txt', 'stashed\n')
+  await gitService.stashSave(repo, 'Blueprint edits')
+  const [entry] = await gitService.stashList(repo)
+  expect(entry.hash).toBe(git(repo, 'rev-parse', 'stash@{0}').trim())
+  expect(entry.untrackedHash).toBe(git(repo, 'rev-parse', 'stash@{0}^3').trim())
+  write('Notes.txt', 'newer stash\n')
+  await gitService.stashSave(repo, 'Newer edits')
+  const stashes = git(repo, 'stash', 'list')
+  const index = fs.readFileSync(path.join(repo, '.git/index'))
+
+  const reads = []
+  await page.exposeFunction('stashFiles', ref => {
+    expect(ref).toBe(entry.hash)
+    return gitService.stashShowFiles(repo, ref)
+  })
+  await page.exposeFunction('stashText', (ref, file) => gitService.stashFileDiff(repo, ref, file))
+  await page.exposeFunction('readBlueprint', async request => {
+    const result = await reader.compare(repo, request)
+    reads.push({ request, result })
+    return result
+  })
+  await page.addInitScript(({ entry }) => {
+    window.lucidGit = {
+      stashList: async () => [entry],
+      stashShowFiles: (_, ref) => window.stashFiles(ref),
+      stashFileDiff: async (_, ref, file) => {
+        const result = await window.stashText(ref, file)
+        window.textDiff = result
+        return result
+      },
+      blueprintCompare: (_, request) => window.readBlueprint(request),
+      blueprintCancel: async () => {},
+    }
+  }, { entry })
+  await require('esbuild').build({
+    stdin: { contents: `
+      import React from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { StashPanel } from './src/components/changes/StashPanel'
+      import './src/index.css'
+      createRoot(document.getElementById('root')).render(<StashPanel repoPath="test" />)
+    `, resolveDir: root, loader: 'tsx' },
+    alias: { '@': path.join(root, 'src') },
+    outfile: path.join(web, 'app.js'), bundle: true, format: 'esm',
+  })
+  const server = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script>')
+      return
+    }
+    const target = req.url === '/blueprint/klee.js' ? path.join(root, 'public/blueprint/klee.js') : path.join(web, req.url.slice(1))
+    if (!fs.existsSync(target)) { res.writeHead(404).end(); return }
+    res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript')
+    res.end(fs.readFileSync(target))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await expect(page.getByRole('button', { name: 'View', exact: true })).toBeVisible()
+    expect(reads).toHaveLength(0)
+    await page.getByRole('button', { name: 'View', exact: true }).click()
+    const overlay = page.getByRole('dialog', { name: 'Stash changes' })
+    for (const [filePath, leftRef, rightRef, oldPath] of [
+      ['Changed.uasset', entry.baseHash, entry.hash],
+      ['Added.uasset', 'ABSENT', entry.hash],
+      ['Removed.uasset', entry.baseHash, 'ABSENT'],
+      ['Renamed/Old.uasset', entry.baseHash, entry.hash, 'Old.uasset'],
+      ['Untracked.uasset', 'ABSENT', entry.untrackedHash],
+    ]) {
+      await overlay.getByTitle(filePath, { exact: true }).click()
+      await expect.poll(() => reads.at(-1)?.request.filePath).toBe(filePath)
+      expect(reads.at(-1).request).toMatchObject({ filePath, leftRef, rightRef })
+      expect(reads.at(-1).request.oldPath).toBe(oldPath)
+      const { left, right } = reads.at(-1).result
+      expect(left.status).toBe(leftRef === 'ABSENT' ? 'absent' : 'ready')
+      expect(right.status).toBe(rightRef === 'ABSENT' ? 'absent' : 'ready')
+      if (rightRef === 'ABSENT') {
+        await expect(overlay.getByText(/− \d+ removed/).first()).toBeVisible()
+      } else {
+        await expect(overlay.locator('canvas').first()).toBeVisible()
+      }
+    }
+    await overlay.getByTitle('Notes.txt', { exact: true }).click()
+    await page.waitForFunction(() => window.textDiff?.newContent)
+    expect(await page.evaluate(() => window.textDiff)).toMatchObject({ oldContent: 'before\n', newContent: 'stashed\n' })
+    await expect(overlay.locator('canvas')).toHaveCount(0)
+    expect(git(repo, 'stash', 'list')).toBe(stashes)
+    expect(fs.readFileSync(path.join(repo, '.git/index'))).toEqual(index)
+    expect(git(repo, 'status', '--porcelain')).toBe('')
+    expect(errors).toEqual([])
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 test('revision stamp follows HEAD, the index and the working file without reading content', async () => {
   const repo = tmpDir('lg-blueprint-stamp-'), cache = tmpDir('lg-blueprint-stamp-cache-')
   git(repo, 'init', '-q'); git(repo, 'config', 'user.email', 'test@example.com'); git(repo, 'config', 'user.name', 'Test')

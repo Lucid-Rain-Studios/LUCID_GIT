@@ -328,6 +328,9 @@ export interface OperationStep {
 export interface StashEntry {
   index:   number
   ref:     string
+  hash:    string
+  baseHash: string
+  untrackedHash?: string
   message: string
   branch:  string
   date:    string
@@ -765,7 +768,7 @@ export interface LucidGitAPI {
   stashPop:       (repoPath: string, ref: string) => Promise<void>
   stashApply:     (repoPath: string, ref: string) => Promise<void>
   stashDrop:      (repoPath: string, ref: string) => Promise<void>
-  stashShowFiles: (repoPath: string, ref: string) => Promise<CommitFileChange[]>
+  stashShowFiles: (repoPath: string, ref: string) => Promise<Array<CommitFileChange & { untracked?: boolean }>>
   stashFileDiff:  (repoPath: string, ref: string, filePath: string) => Promise<DiffContent>
   commitAmend:    (repoPath: string, message: string, noVerify?: boolean) => Promise<void>
   lastCommitMessage: (repoPath: string) => Promise<string | null>

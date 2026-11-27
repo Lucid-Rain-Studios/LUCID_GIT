@@ -8,6 +8,8 @@ import { routeConflictToResolver } from '@/stores/conflictStore'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
 import { TextDiff } from '@/components/diff/TextDiff'
+import { BlueprintAssetPanel } from '@/components/shared/FileDetailsSidePanel'
+import { isUnrealPackage } from '@/lib/unrealAssetReview'
 
 interface StashPanelProps {
   repoPath: string
@@ -255,6 +257,7 @@ export function StashPanel({ repoPath }: StashPanelProps) {
 
       {viewing && (
         <StashDiffOverlay
+          key={JSON.stringify([repoPath, viewing.hash])}
           repoPath={repoPath}
           entry={viewing}
           onClose={() => setViewing(null)}
@@ -304,29 +307,29 @@ function StashDiffOverlay({
   onPop:   () => void
   onApply: () => void
 }) {
-  const [files, setFiles] = useState<CommitFileChange[]>([])
+  const [files, setFiles] = useState<Array<CommitFileChange & { untracked?: boolean }>>([])
   const [filesLoading, setFilesLoading] = useState(true)
+  const [filesError, setFilesError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [diff, setDiff]         = useState<DiffContent | null>(null)
-  const [diffLoading, setDiffLoading] = useState(false)
   const modal = useDialogOverlayDismiss(onClose, true, 'Stash changes')
+  const file = files.find(item => item.path === selected)
+  const stashFileHash = (file?.untracked ? entry.untrackedHash : undefined) ?? entry.hash
+  const leftRef = file?.status === 'A' ? 'ABSENT' : entry.baseHash
+  const rightRef = file?.status === 'D' ? 'ABSENT' : stashFileHash
 
   useEffect(() => {
-    setFilesLoading(true)
-    ipc.stashShowFiles(repoPath, entry.ref).then(list => {
+    let cancelled = false
+    ipc.stashShowFiles(repoPath, entry.hash).then(list => {
+      if (cancelled) return
       setFiles(list)
       setSelected(list[0]?.path ?? null)
-    }).finally(() => setFilesLoading(false))
-  }, [repoPath, entry.ref])
-
-  useEffect(() => {
-    if (!selected) { setDiff(null); return }
-    setDiffLoading(true)
-    ipc.stashFileDiff(repoPath, entry.ref, selected)
-      .then(setDiff)
-      .catch(() => setDiff(null))
-      .finally(() => setDiffLoading(false))
-  }, [repoPath, entry.ref, selected])
+    }).catch(error => {
+      if (!cancelled) setFilesError(String(error))
+    }).finally(() => {
+      if (!cancelled) setFilesLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [repoPath, entry.hash])
 
   return (
     <div
@@ -374,7 +377,7 @@ function StashDiffOverlay({
               </div>
             ) : files.length === 0 ? (
               <div style={{ padding: 16, fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)' }}>
-                No files in stash
+                {filesError ?? 'No files in stash'}
               </div>
             ) : files.map(f => {
               const isSel = selected === f.path
@@ -406,21 +409,45 @@ function StashDiffOverlay({
           </div>
 
           {/* Diff */}
-          <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-            {diffLoading && (
-              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0d0f15' }}>
-                <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#344057' }}>Loading diff…</span>
-              </div>
-            )}
-            {!diffLoading && diff && <TextDiff diff={diff} />}
-            {!diffLoading && !diff && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
-                <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 13, color: '#2e3a50' }}>No diff available</span>
-              </div>
-            )}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', overflow: 'hidden' }}>
+            {file && (isUnrealPackage(file.path) ? (
+              <BlueprintAssetPanel
+                key={file.path}
+                repoPath={repoPath}
+                filePath={file.path}
+                hash={rightRef === 'ABSENT' ? leftRef : rightRef}
+                remoteUrl={null}
+                request={{ filePath: file.path, oldPath: file.oldPath, leftRef, rightRef }}
+                revisionLabels={{ left: 'Before stash', right: 'Stashed version' }}
+              />
+            ) : (
+              <StashTextDiff key={file.path} repoPath={repoPath} stashHash={stashFileHash} filePath={file.path} />
+            ))}
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+function StashTextDiff({ repoPath, stashHash, filePath }: { repoPath: string; stashHash: string; filePath: string }) {
+  const [diff, setDiff] = useState<DiffContent | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let cancelled = false
+    ipc.stashFileDiff(repoPath, stashHash, filePath)
+      .then(result => { if (!cancelled) setDiff(result) })
+      .catch(() => { if (!cancelled) setDiff(null) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [repoPath, stashHash, filePath])
+
+  if (diff && !diff.isBinary) return <div style={{ flex: 1, minWidth: 0 }}><TextDiff diff={diff} /></div>
+
+  return (
+    <div role="status" style={{ flex: 1, display: 'grid', placeItems: 'center', color: 'var(--lg-text-secondary)' }}>
+      {loading ? 'Loading diff…' : diff?.isBinary ? 'Preview unavailable for this binary file' : 'No diff available'}
     </div>
   )
 }
