@@ -232,6 +232,26 @@ test('wire comparison visits only the selected graph and follows graph navigatio
   expect(visited).toEqual(['g0', 'g20'])
 })
 
+test('empty EventGraph defaults to populated functions while explicit empty selection and populated EventGraph remain available', () => {
+  const empty = { ...graph([]), id: 'empty' }, populated = { ...graph([node()]), id: 'function', name: 'UpdateSaveGame' }
+  for (const side of ['left', 'right']) {
+    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+    harness.slots[0] = { left: { status: 'absent' }, right: { status: 'absent' }, [side]: { status: 'ready', document: { status: 'complete', graphs: [empty, populated] } } }
+    const props = { repoPath: 'repo', request: { filePath: 'SaveGame.uasset', leftRef: 'HEAD', rightRef: 'WORKING' }, onFallback() {} }
+    const choice = () => find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice')
+    expect(choice().props.value).toContain('function')
+    const emptyChoice = choice().props.items.find(item => item.name === 'EventGraph')
+    choice().props.onChange(emptyChoice.value)
+    expect(choice().props.value).toBe(emptyChoice.value)
+  }
+  for (const nodes of [[], [node()]]) {
+    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+    harness.slots[0] = { left: { status: 'absent' }, right: { status: 'ready', document: { status: 'complete', graphs: [populated, { ...empty, nodes }] } } }
+    const tree = harness.render('BlueprintDiff', { repoPath: 'repo', request: { filePath: 'SaveGame.uasset', leftRef: 'ABSENT', rightRef: 'WORKING' }, onFallback() {} })
+    expect(find(tree, e => e.props?.id === 'bp-graph-choice').props.value).toBe(nodes.length ? 'added:empty' : 'added:function')
+  }
+})
+
 test('compiler banner text respects the Unreal active-message flag without losing saved properties', () => {
   for (const flag of [undefined, false, true]) {
     const saved = node()

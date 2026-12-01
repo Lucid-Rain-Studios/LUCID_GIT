@@ -141,7 +141,7 @@ static class AssetExtractor {
             if (export is NormalExport normal) {
                 try {
                     var saved = JToken.Parse(asset.SerializeJsonObject(normal.Data));
-                    properties = new[] { "/Script/Engine.Blueprint", "/Script/Engine.AnimBlueprint", "/Script/UMG.WidgetBlueprint" }.Contains(assetClass)
+                    properties = GraphExtractor.IsBlueprintClass(assetClass.Split('.').Last())
                         ? GraphExtractor.Props(asset, normal)
                         : SavedProperties(asset, (JArray)saved, opaqueProperties, diagnostics);
                     references = References(asset, saved, ref referenceBudget);
@@ -158,6 +158,35 @@ static class AssetExtractor {
                 }
                 catch (Exception ex) { diagnostics.Add("Property decoding: " + ex.Message); }
             } else diagnostics.Add("This export does not expose tagged properties.");
+            if (export is DataTableExport dataTable) {
+                if (dataTable.Table.Data.Count > 20000) throw new InvalidDataException("Data table exceeds the 20,000 row review limit.");
+                properties["DataTableRows"] = new JArray(dataTable.Table.Data.Select(row => {
+                    var rowDiagnostics = new JArray();
+                    var rowOpaque = new JArray();
+                    var saved = JArray.Parse(asset.SerializeJsonObject(row.Value));
+                    var fields = SavedProperties(asset, saved, rowOpaque, rowDiagnostics);
+                    var counts = saved.OfType<JObject>().GroupBy(field => field.Value<string>("Name") ?? "").ToDictionary(group => group.Key, group => group.Count());
+                    foreach (var field in saved.OfType<JObject>()) {
+                        if (field.DescendantsAndSelf().OfType<JObject>().Any(value =>
+                            (value.Value<string>("$type") ?? "").Contains("UnknownPropertyData") || (value.Value<string>("$type") ?? "").Contains("RawStructPropertyData"))) {
+                            var fieldName = field.Value<string>("Name") ?? "";
+                            var index = field.Value<int>("ArrayIndex");
+                            var repeated = counts.GetValueOrDefault(fieldName) > 1;
+                            rowOpaque.Add(repeated || index != 0 ? $"{fieldName}[{index}]" : fieldName);
+                        }
+                    }
+                    return new JObject { ["name"] = row.Name.ToString(), ["fields"] = fields,
+                        ["decoded"] = rowDiagnostics.Count == 0 && rowOpaque.Count == 0, ["opaqueProperties"] = rowOpaque, ["diagnostics"] = rowDiagnostics };
+                }));
+            }
+            if (export is StringTableExport table) {
+                properties["StringTableNamespace"] = table.Table.TableNamespace?.Value ?? "";
+                properties["StringTableEntries"] = new JArray(table.Table.Select(entry => new JObject {
+                    ["key"] = entry.Key.Value, ["source"] = entry.Value.Value,
+                    ["notes"] = table.DevNotes.GetValueOrDefault(entry.Key.Value) ?? "",
+                    ["metadata"] = JObject.FromObject(table.Metadata.GetValueOrDefault(entry.Key.Value) ?? new Dictionary<string, string>())
+                }));
+            }
             // Actors are referenced explicitly by the level, not guessed from names.
             if (export is LevelExport level) {
                 properties["Actors"] = new JArray(level.Actors.Select(actor => GraphExtractor.ObjectPath(asset, actor.Index)));
@@ -180,7 +209,7 @@ static class AssetExtractor {
         var kind = assetClass.Split('.').Last();
         var family = kind switch {
             "World" => "map", "StaticMesh" or "SkeletalMesh" => "mesh", "StateTree" => "statetree",
-            "AnimBlueprint" => "animation", "Blueprint" or "WidgetBlueprint" => "blueprint",
+            "AnimBlueprint" => "animation", "Blueprint" or "WidgetBlueprint" or "EditorUtilityBlueprint" or "EditorUtilityWidgetBlueprint" => "blueprint",
             "Texture2D" or "TextureCube" => "texture", "AnimSequence" or "AnimMontage" => "animation-sequence",
             _ => "asset"
         };

@@ -183,6 +183,7 @@ export const CHANNELS = {
   NATIVE_SCENE_READ:       'asset:native-scene-read',
   ASSET_RENDER_THUMBNAIL:  'asset:render-thumbnail',
   ASSET_EXTRACT_METADATA:  'asset:extract-metadata',
+  LOCALIZATION_PREVIEW: 'asset:localization-preview',
 
   // Presence
   PRESENCE_CONFIG_LOAD: 'presence:config-load',

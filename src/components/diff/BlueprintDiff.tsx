@@ -11,13 +11,13 @@ import { BlueprintChoice } from './BlueprintChoice'
 import './BlueprintDiff.css'
 
 export interface BlueprintFileChoice { path: string; label?: string; stage?: 'Staged' | 'Unstaged'; selected?: boolean; onSelect(): void }
-export interface BlueprintDiffProps { embedded?: boolean; refreshing?: boolean; onRetry?(): void; comparison?: BlueprintComparison; single?: boolean; files?: BlueprintFileChoice[]; project?: UEProject | null; repoPath: string; request: Omit<BlueprintRequest, 'requestId'>; revisionLabels?: { left: string; right: string }; onFallback(): void; onUnsupported?(reason: string): void }
+export interface BlueprintDiffProps { focus?: { graphKey: string; nodeId?: string; requestId: string }; embedded?: boolean; refreshing?: boolean; onRetry?(): void; comparison?: BlueprintComparison; single?: boolean; files?: BlueprintFileChoice[]; project?: UEProject | null; repoPath: string; request: Omit<BlueprintRequest, 'requestId'>; revisionLabels?: { left: string; right: string }; onFallback(): void; onUnsupported?(reason: string): void }
 const tone: Record<NodeChange, string> = { added: 'var(--lg-success)', removed: 'var(--lg-error)', modified: 'var(--lg-warning)', moved: '#9c8de3', commented: 'var(--lg-warning)' }
 const mark: Record<NodeChange, string> = { added: '+', removed: '−', modified: '~', moved: '↔', commented: '✎' }
 const label = (ref: string) => ref === 'WORKING' ? 'Working tree' : ref === 'INDEX' ? 'Index' : ref === 'ABSENT' ? 'Absent revision' : ref === 'HEAD' ? 'HEAD' : ref.replace(/\^1$/, '').slice(0, 7) + (ref.endsWith('^1') ? ' parent' : '')
 
-function GraphPane({ side, graph, changes, wires, selected, canvasRef, saved, onCamera, onSelect, revisionLabel, embedded }: {
-  embedded?: boolean; side: BlueprintSide; graph?: BlueprintGraph; changes: Record<string, NodeChange>; wires: Record<string, 'added' | 'removed' | 'modified'>; selected: string; canvasRef: React.MutableRefObject<KleeCanvas | null>; saved: React.MutableRefObject<BlueprintCamera | undefined>; onCamera(camera: BlueprintCamera): void; onSelect(id: string): void; revisionLabel?: string
+function GraphPane({ side, graph, changes, wires, selected, canvasRef, saved, onCamera, onSelect, revisionLabel, embedded, focusSelected }: {
+  focusSelected?: boolean; embedded?: boolean; side: BlueprintSide; graph?: BlueprintGraph; changes: Record<string, NodeChange>; wires: Record<string, 'added' | 'removed' | 'modified'>; selected: string; canvasRef: React.MutableRefObject<KleeCanvas | null>; saved: React.MutableRefObject<BlueprintCamera | undefined>; onCamera(camera: BlueprintCamera): void; onSelect(id: string): void; revisionLabel?: string
 }) {
   const element = useRef<HTMLCanvasElement>(null), callbacks = useRef({ onCamera, onSelect })
   callbacks.current = { onCamera, onSelect }
@@ -27,6 +27,8 @@ function GraphPane({ side, graph, changes, wires, selected, canvasRef, saved, on
   decorations.current = changes
   const selection = useRef(selected)
   selection.current = selected
+  const focusSelection = useRef(focusSelected)
+  focusSelection.current = focusSelected
   const [error, setError] = useState<string | null>(null)
   const text = useMemo(() => graph ? graphText(graph) : '', [graph])
   useEffect(() => {
@@ -35,13 +37,13 @@ function GraphPane({ side, graph, changes, wires, selected, canvasRef, saved, on
     loadKlee().then(klee => {
       if (cancelled || !element.current) return
       canvasRef.current = klee.createKleeCanvas(element.current, text, { changes: decorations.current, wireChanges: wireDecorations.current, camera: saved.current, onCamera: camera => { saved.current = camera; callbacks.current.onCamera(camera) }, onSelect: id => callbacks.current.onSelect(id) })
-      canvasRef.current.select(selection.current)
+      canvasRef.current.select(selection.current, focusSelection.current)
     }).catch(e => { if (!cancelled) setError(String(e.message ?? e)) })
     return () => { cancelled = true; if (canvasRef.current) { saved.current = canvasRef.current.getCamera(); canvasRef.current.destroy(); canvasRef.current = null } }
   }, [graph, text, canvasRef, saved]) // Decorations update independently of graph loading.
   useEffect(() => { canvasRef.current?.setChanges(changes) }, [changes, canvasRef])
   useEffect(() => { canvasRef.current?.setWireChanges(wires) }, [wires, canvasRef])
-  useEffect(() => { canvasRef.current?.select(selected) }, [selected, canvasRef])
+  useEffect(() => { canvasRef.current?.select(selected, focusSelected) }, [selected, canvasRef, focusSelected])
   const message = error ?? (side.status === 'unavailable' ? side.reason : side.status === 'absent' ? 'File is absent in this revision.' : !graph ? side.document?.diagnostics.join(' ') || 'This graph is absent in this revision.' : !graph.nodes.length ? 'This graph has no serialized nodes.' : null)
   return <section className="bp-pane" aria-label={label(side.ref)}>
     <header title={side.path}><strong>{revisionLabel ? `${revisionLabel} · ${label(side.ref)}` : label(side.ref)}</strong>{embedded ? <small className="bp-node-count">{graph?.nodes.length ?? 0} nodes</small> : <><span className="bp-readonly">Read-only</span><small title={side.path}>{side.path}</small></>}</header>
@@ -70,7 +72,7 @@ function Inspector({ change, node }: { change?: GraphChange; node?: BlueprintNod
   </div>
 }
 
-export function BlueprintDiff({ embedded = false, refreshing = false, onRetry, comparison, files, project, repoPath, request, revisionLabels, onFallback, onUnsupported, single = false }: BlueprintDiffProps) {
+export function BlueprintDiff({ focus, embedded = false, refreshing = false, onRetry, comparison, files, project, repoPath, request, revisionLabels, onFallback, onUnsupported, single = false }: BlueprintDiffProps) {
   const [result, setResult] = useState<BlueprintComparison | null>(null), [error, setError] = useState<string | null>(null), [retry, setRetry] = useState(0)
   const [expanded, setExpanded] = useState(false), [graphKey, setGraphKey] = useState(''), [selected, setSelected] = useState(''), [sync, setSync] = useState(true), [highlight, setHighlight] = useState(true), [inspector, setInspector] = useState(false)
   const [reading, setReading] = useState(false)
@@ -107,7 +109,16 @@ export function BlueprintDiff({ embedded = false, refreshing = false, onRetry, c
     return () => { cancelled = true; if (!comparison || retry > 0) void ipc.blueprintCancel(requestId).catch(() => {}) }
   }, [repoPath, filePath, oldPath, leftRef, rightRef, retry, comparison])
   const pairs = useMemo(() => pairGraphs(result?.left.document?.graphs ?? [], result?.right.document?.graphs ?? []), [result])
-  const pair = pairs.find(p => p.key === graphKey) ?? pairs.find(p => p.name === 'EventGraph') ?? pairs[0]
+  const pair = pairs.find(p => p.key === graphKey)
+    ?? pairs.find(p => p.name === 'EventGraph' && (p.right?.nodes.length || p.left?.nodes.length))
+    ?? pairs.find(p => p.right?.nodes.length || p.left?.nodes.length)
+    ?? pairs.find(p => p.name === 'EventGraph') ?? pairs[0]
+  useEffect(() => {
+    if (!focus || !pairs.some(pair => pair.key === focus.graphKey)) return
+    setGraphKey(focus.graphKey); setSelected(focus.nodeId ?? ''); setInspector(!!focus.nodeId)
+    leftCamera.current = undefined; rightCamera.current = undefined
+    if (focus.nodeId) { left.current?.select(focus.nodeId, true); right.current?.select(focus.nodeId, true) }
+  }, [focus, pairs])
   const comparable = !!result && [result.left, result.right].every(side => side.status === 'absent' || side.status === 'ready' && side.document?.status !== 'unsupported')
   const graphEntries = useMemo(() => pairs.map(p => {
     const changes = comparable && !single ? graphChanges(p) : []
@@ -189,7 +200,7 @@ export function BlueprintDiff({ embedded = false, refreshing = false, onRetry, c
       {(result.left.status === 'unavailable' || result.right.status === 'unavailable' || pair?.left?.complete === false || pair?.right?.complete === false) && <div className="bp-warning" role="status">{single ? 'Some asset data is unavailable or incomplete. Connections may be incomplete.' : 'Some revision data is unavailable or incomplete. Change highlights cover decoded nodes only.'}<details><summary>Details</summary>{Array.from(new Set([result.left.reason, result.right.reason, ...(pair?.left?.diagnostics??[]), ...(pair?.right?.diagnostics??[])].filter(Boolean))).map((s,i)=><div key={i}>{s}</div>)}</details><button onClick={() => onRetry ? onRetry() : setRetry(v => v+1)}>Retry reading</button></div>}
       {pair?.matchedByName && <div className="bp-info">Graphs matched by name because their saved identities differ.</div>}
       {(pair?.left?.kind === 'state-machine' || pair?.right?.kind === 'state-machine') && <details className="bp-state-overview"><summary>States and transitions</summary><div className="bp-state-sides">{(['left', 'right'] as const).filter(key => !single || key === 'right').map(key => pair?.[key]?.kind === 'state-machine' ? <AnimationStateMachine key={key} graph={pair[key]!} graphs={result[key].document?.graphs ?? []} label={revisionLabels?.[key] ?? (key === 'left' ? 'Base' : 'Selected')} selected={selected} changes={key === 'left' ? leftChanges : rightChanges} onSelect={id => { select(id, true); setInspector(true) }} onOpen={openGraph}/> : <section className="bp-state-machine" key={key}>State machine unavailable in this revision.</section>)}</div></details>}
-      <div className="bp-body"><div className="bp-revisions">{!single && <GraphPane embedded={embedded} revisionLabel={revisionLabels?.left ?? (embedded ? 'Base' : undefined)} side={result.left} graph={pair?.left} changes={leftChanges} wires={leftWires} selected={selected} canvasRef={left} saved={leftCamera} onCamera={camera => cameraChanged('left',camera)} onSelect={id=>select(id)}/>}<GraphPane embedded={embedded} revisionLabel={revisionLabels?.right ?? (embedded ? 'Selected' : undefined)} side={result.right} graph={pair?.right} changes={rightChanges} wires={rightWires} selected={selected} canvasRef={right} saved={rightCamera} onCamera={camera=>cameraChanged('right',camera)} onSelect={id=>select(id)}/></div>
+      <div className="bp-body"><div className="bp-revisions">{!single && <GraphPane focusSelected={!!focus && selected === focus.nodeId} embedded={embedded} revisionLabel={revisionLabels?.left ?? (embedded ? 'Base' : undefined)} side={result.left} graph={pair?.left} changes={leftChanges} wires={leftWires} selected={selected} canvasRef={left} saved={leftCamera} onCamera={camera => cameraChanged('left',camera)} onSelect={id=>select(id)}/>}<GraphPane focusSelected={!!focus && selected === focus.nodeId} embedded={embedded} revisionLabel={revisionLabels?.right ?? (embedded ? 'Selected' : undefined)} side={result.right} graph={pair?.right} changes={rightChanges} wires={rightWires} selected={selected} canvasRef={right} saved={rightCamera} onCamera={camera=>cameraChanged('right',camera)} onSelect={id=>select(id)}/></div>
       {inspector && <aside className="bp-sidebar"><header>{single ? "Nodes" : "Graph changes"} <span>{single ? pair?.right?.nodes.length : changes.length}</span></header>{!single && <div className="bp-change-list">{changes.length ? changes.map(c=><button key={c.id} className={selected===c.id?'selected':''} onClick={()=>select(c.id,true)}><span style={{color:tone[c.kind]}}>{mark[c.kind]}</span><div>{c.title}<small>{[c.kind === 'modified' ? 'Properties, pins or connections changed' : c.kind === 'commented' ? 'Comment changed' : c.kind === 'moved' ? 'Saved layout changed' : 'Node '+c.kind, c.commentChanged && c.kind !== 'commented' ? 'Comment changed' : '', c.layoutChanged && c.kind !== 'moved' ? 'Saved layout changed' : ''].filter(Boolean).join(' / ')}</small></div></button>) : <p>{pair && (!comparable||pair.left?.complete===false||pair.right?.complete===false) ? 'Comparison is incomplete.' : pair ? 'No decoded graph changes. Other asset data may still differ.' : 'No supported graph to compare.'}</p>}</div>}<Inspector change={chosen} node={node}/>
         {(['left', 'right'] as const).filter(key => !single || key === 'right').flatMap(key => {
           const savedNode = pair?.[key]?.nodes.find(candidate => candidate.id === selected)

@@ -31,3 +31,4 @@ test-results/
 
 /tests/blueprint-reader/bin/
 /tests/blueprint-reader/obj/
+/.tmp

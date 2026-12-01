@@ -3,6 +3,7 @@ import { commitDisplayMessage } from '@/lib/commitDisplayMessage'
 import { RevisionFileActions } from '@/components/shared/RevisionFileActions'
 import { timelineBranches } from '@/lib/timelineBranches'
 import { isBinaryPath } from '@/lib/binaryFormats'
+import { isLocalizationFile } from '../../../electron/localizationTypes'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ipc, CommitEntry, CommitFileChange, BranchInfo, BlameEntry, FileStatus, DiffContent } from '@/ipc'
@@ -1953,7 +1954,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
     const hash = cf.kind === 'commit' ? cf.commitHash : 'HEAD'
 
     // Load diff
-    if (!isAsset(fp)) {
+    if (!isAsset(fp) && !isLocalizationFile(fp)) {
       setDiffLoading(true)
       try {
         const d = cf.kind === 'working'

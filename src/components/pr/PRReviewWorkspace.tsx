@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ChevronDown, ChevronRight, MoreVertical } from 'lucide-react'
 import { ipc, type BranchDiffFile, type BranchDiffSummary, type ConflictPreviewFile, type DiffContent, type PullRequest } from '@/ipc'
 import { FileDetailsSidePanel, isPreviewAsset } from '@/components/shared/FileDetailsSidePanel'
+import { isLocalizationFile } from '../../../electron/localizationTypes'
 import { RevisionFileActions } from '@/components/shared/RevisionFileActions'
 import { AppRightSelectionOptions } from '@/components/ui/AppRightSelectionOptions'
 
@@ -45,7 +46,7 @@ export function PRReviewWorkspace({ pr, repoPath, ghSlug, summary, loading, erro
   const remoteUrl = `https://github.com/${ghSlug}`
   const selectedRevision = active?.status === 'D' ? pr.baseSha : pr.headSha
   const previewKey = `${repoPath}|${active?.path}|${active?.oldPath}|${pr.baseSha}|${pr.headSha}`
-  const isAsset = !!active && isPreviewAsset(active.path)
+  const isAsset = !!active && (isPreviewAsset(active.path) || isLocalizationFile(active.path))
   const activePath = active?.path
   const activeOldPath = active?.oldPath
   const isBlueprint = !!active && /\.(uasset|umap)$/i.test(active.path) && unsupportedPath !== active.path

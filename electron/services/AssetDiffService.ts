@@ -168,6 +168,7 @@ class AssetDiffService {
     destDir: string,
     side: 'left' | 'right',
     retryLfs?: Set<string>,
+    maxBytes = PREVIEW_MAX_BYTES,
   ): Promise<{ blobPath: string | null; sizeBytes: number; reason?: string }> {
     const ext      = path.extname(filePath)
     const destFile = path.join(destDir, `${side}${ext}`)
@@ -197,7 +198,7 @@ class AssetDiffService {
       const pointer = binary.toString('utf8')
       try {
         const declared = Number(pointer.match(/size (\d+)/)?.[1] ?? 0)
-        if (declared > PREVIEW_MAX_BYTES) return { blobPath: null, sizeBytes: declared, reason: 'LFS asset exceeds the 256 MB preview limit' }
+        if (declared > maxBytes) return { blobPath: null, sizeBytes: declared, reason: `LFS asset exceeds the ${maxBytes / 1024 / 1024} MB preview limit` }
         binary = await this.resolveLfsPointer(repoPath, filePath, binary, retryLfs)
       } catch (error) {
         const sizeMatch = pointer.match(/size (\d+)/)

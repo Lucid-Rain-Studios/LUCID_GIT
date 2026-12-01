@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { BlueprintFileAction } from '@/components/shared/BlueprintFileAction'
 import { AppRightSelectionOptions } from '@/components/ui/AppRightSelectionOptions'
+import { isLocalizationFile } from '../../electron/localizationTypes'
 
 // Lightweight file-row menu for surfaces without an existing file menu.
 // No asset reads occur until the user chooses the action.
@@ -26,7 +27,7 @@ export function useBlueprintFileMenu(repoPath: string, extra?: (close: () => voi
   }, [target])
   return {
     onContextMenu: (event: React.MouseEvent, filePath: string) => {
-      if (!/\.(uasset|umap)$/i.test(filePath)) return
+      if (!isLocalizationFile(filePath) && !/\.(uasset|umap)$/i.test(filePath)) return
       origin.current = event.currentTarget as HTMLElement
       event.preventDefault(); event.stopPropagation(); setTarget({ x: event.clientX, y: event.clientY, path: filePath })
     },

@@ -927,6 +927,7 @@ export interface LucidGitAPI {
   nativeSceneRead: (key: string) => Promise<Uint8Array>
   assetRenderThumbnail: (repoPath: string, filePath: string, ref: string) => Promise<string | null>
   assetExtractMetadata: (repoPath: string, filePath: string, ref: string) => Promise<Record<string, string>>
+  localizationPreview: (repoPath: string, filePath: string, ref: string) => Promise<import('../electron/localizationTypes').LocalizationDocument>
 
   // File-system watcher
   watchStatusChanges: (repoPath: string) => Promise<void>

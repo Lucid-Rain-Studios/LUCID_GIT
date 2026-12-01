@@ -53,6 +53,7 @@ function component(file, mocks = {}, globals = {}) {
       name === '@/stores/performanceStore' ? { usePerformanceStore: store({ settings: component('electron/util/performance.ts', {}, { ...globals, __privateExports: [] }).exports.DEFAULT_PERFORMANCE }) } :
       name === '@/lib/visiblePolling' ? component('src/lib/visiblePolling.ts', {}, { ...globals, __privateExports: [] }).exports :
       name.endsWith('/util/github-login') ? component('electron/util/github-login.ts').exports :
+      name.endsWith('/electron/localizationTypes') ? component('electron/localizationTypes.ts').exports :
       ['../util/network', '../util/git-paths', '../util/json-store', '../util/external-actors', '@/lib/staging', '@/lib/branchTips'].includes(name)
         ? component(name === '@/lib/branchTips' ? 'src/lib/branchTips.ts' : name === '@/lib/staging' ? 'src/lib/staging.ts' : 'electron/util/' + name.split('/').pop() + '.ts', {}, globals).exports
         : name.startsWith('node:') || ['fs', 'path', 'crypto'].includes(name) ? require(name)

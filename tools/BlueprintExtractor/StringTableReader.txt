@@ -1,0 +1,27 @@
+        public override void Read(AssetBinaryReader reader, int nextStarting)
+        {
+            base.Read(reader, nextStarting);
+            var remaining = 100000;
+            int Count() {
+                var count = reader.ReadInt32();
+                if (count < 0 || count > remaining) throw new System.IO.InvalidDataException("String table exceeds the entry limit.");
+                remaining -= count;
+                return count;
+            }
+            Table = new FStringTable(reader.ReadFString());
+            var count = Count();
+            for (var i = 0; i < count; i++) {
+                var key = reader.ReadFString();
+                Table.Add(key, reader.ReadFString());
+                if (!reader.Asset.IsFilterEditorOnly && (int)reader.Asset.GetCustomVersion<UAssetAPI.CustomVersions.FFortniteMainBranchObjectVersion>() >= 260)
+                    DevNotes[key.Value] = reader.ReadFString()?.Value ?? "";
+            }
+            var metadataCount = Count();
+            for (var i = 0; i < metadataCount; i++) {
+                var key = reader.ReadFString()?.Value ?? "";
+                var values = new System.Collections.Generic.Dictionary<string, string>();
+                var fields = Count();
+                for (var j = 0; j < fields; j++) values.Add(reader.ReadFName().ToString(), reader.ReadFString()?.Value ?? "");
+                Metadata.Add(key, values);
+            }
+        }

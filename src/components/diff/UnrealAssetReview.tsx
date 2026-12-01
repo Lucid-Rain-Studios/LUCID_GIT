@@ -1,4 +1,7 @@
 import { AssetBlame } from '../blame/AssetBlame'
+import { StringTableReview } from './StringTableReview'
+import { DataTableReview } from './DataTableReview'
+import { BlueprintChangesView } from './BlueprintChangesView'
 import { mapAttachmentPositions } from '../../lib/mapTransforms'
 import { BlendSpacePreview } from './BlendSpaceReview'
 import { blendSpaceClass } from '../../lib/blendSpaceReview'
@@ -73,6 +76,8 @@ export function UnrealAssetReview(props: BlueprintDiffProps) {
   const displayedIdentity = useRef(''), retried = useRef(0)
   const [refreshing, setRefreshing] = useState(false)
   const [view, setView] = useState<'changes' | 'contents' | 'preview' | 'blame'>('changes')
+  const [serializedChanges, setSerializedChanges] = useState(false)
+  const [graphFocus, setGraphFocus] = useState<{ capture: string; graphKey: string; nodeId?: string; requestId: string }>()
   // Performance preset: 'off' blocks engine exports and viewers, 'click' needs a click, 'auto' also opens Preview by itself.
   const previewMode = usePerformanceStore(s => s.settings.previews), previewsOff = previewMode === 'off'
   const previewsOffNote = 'Turned off in Settings › Performance.'
@@ -138,6 +143,7 @@ export function UnrealAssetReview(props: BlueprintDiffProps) {
     retried.current = retry
     setError(''); setRefreshing(true)
     if (changedCapture) {
+      setSerializedChanges(false); setGraphFocus(undefined)
       setResult(null); setSceneKey(''); setSceneMode(false); setShowInspector(false); setPhysicsBody(''); setSequenceEntry(''); setBlendSample(''); setSelected(''); setFilter(''); setContentsMode('focused'); setMapScope('roots'); setMapQuery(''); setMapChangedOnly(false); setMapAttachments(false); setMapPlane('XY'); setMapCamera({ zoom: 1, x: 0, y: 0 }); setMeshCamera(camera => ({ ...initialMeshCamera, wireframe: camera.wireframe }))
     }
     ipc.blueprintCompare(repoPath, { filePath, oldPath, leftRef, rightRef, requestId, externalActors: includeActors, nativeGeometry: nativeRequested, nativeGeometrySide: nativeRequested ? nativeSide : undefined, nativeScene: sceneRequested && !changedCapture, nativeSceneSide: sceneRequested && /\.umap$/i.test(filePath) ? sceneSide : undefined, sceneRenderOnly: /\.umap$/i.test(filePath), sceneBakeMaterials, sceneLod, force }).then(data => {
@@ -200,11 +206,18 @@ export function UnrealAssetReview(props: BlueprintDiffProps) {
   const filteredChanges = changes.filter(item => matching((item.right ?? item.left)!.name + ' ' + (item.right ?? item.left)!.path + ' ' + (item.right ?? item.left)!.classPath))
   const hasGraphs = !!result && [result.left, result.right].some(item => item.document?.graphs.length)
   const graphPreview = hasGraphs && view === 'preview'
+  const semanticChanges = hasGraphs && !single && view === 'changes' && !serializedChanges
   const inspectorSide = view === 'changes' ? change?.right ? 'right' : 'left' : side
   const inspectorObjects = reviewSides[inspectorSide === 'left' ? 0 : 1]
   const linkSides = useMemo<LinkSide[]>(() => result ? (view === 'changes' ? (['left', 'right'] as const).flatMap(key => change?.[key] ? [{ object: change[key]!, objects: reviewSides[key === 'left' ? 0 : 1], side: key, label: labels[key], ref: result[key].resolvedRef ?? result[key].ref, packagePath: change[key]!.sourcePackage ?? result[key].path ?? filePath }] : []) : object ? [{ object, objects, side, label: labels[side], ref: selectedSide!.resolvedRef ?? selectedSide!.ref, packagePath: object.sourcePackage ?? selectedSide!.path ?? filePath }] : []) : [], [result, view, change, reviewSides, labels, object, objects, side, selectedSide, filePath])
   const counts = (kind: AssetObjectChange['kind']) => changes.filter(item => item.kind === kind).length
   const fileChoice = files && files.length > 1 ? <BlueprintChoice id="uar-file-choice" label="Unreal asset" value={String(Math.max(0, files.findIndex(file => file.selected ?? file.path === filePath)))} items={files.map((file, index) => ({ value: String(index), name: file.label ?? file.path.split('/').pop() ?? file.path, detail: file.stage ?? '', color: 'var(--lg-text-secondary)' }))} onChange={value => files[Number(value)]?.onSelect()}/> : null
+  if (result && [result.left, result.right].some(item => item.document?.assetClass === '/Script/Engine.DataTable')) {
+    return <DataTableReview key={captureIdentity} result={result} single={single} title={filePath} labels={labels} onRetry={() => setRetry(value => value + 1)} />
+  }
+  if (result && [result.left, result.right].some(item => item.document?.assetClass === '/Script/Engine.StringTable')) {
+    return <StringTableReview key={captureIdentity} result={result} single={single} title={filePath} labels={labels} onRetry={() => setRetry(value => value + 1)} />
+  }
   const body = <div className={graphPreview ? "uar uar-graph-preview" : "uar"} aria-label="Unreal asset review">
     <header className="uar-heading"><div title={`${filePath}\n${assetDocument?.assetClass ?? 'Unreal package'}${assetDocument?.engineVersion ? ` · UE ${assetDocument.engineVersion}` : ''}`}>{graphPreview && fileChoice ? fileChoice : <strong>{filePath.replace(/\\/g, '/').split('/').pop()}</strong>}<small>{filePath}</small><small>{assetDocument?.assetClass ?? 'Unreal package'}{assetDocument?.engineVersion ? ` · saved UE ${assetDocument.engineVersion}` : ''}</small></div><div className="uar-actions"><button className="lg-toolbar-control" onClick={() => { setNativeSide(side); setSceneSide(side); setRetry(value => value + 1) }} title="Refresh this asset"><RotateCcw size={14}/> Retry</button><button ref={fullButton} className="lg-toolbar-control" aria-label={graphPreview ? expanded ? 'Exit full screen' : 'Full screen' : expanded ? 'Exit expanded asset review' : 'Expand asset review'} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button><button className="lg-toolbar-control" onClick={() => mapTarget ? setMapTarget(null) : props.onFallback()}>{mapTarget ? 'Back to actor package' : 'Binary details'}</button></div></header>
     {!graphPreview && fileChoice && <div className="uar-files">{fileChoice}</div>}
@@ -219,8 +232,10 @@ export function UnrealAssetReview(props: BlueprintDiffProps) {
     {refreshing && result && <p className="uar-caption" role="status">Updating preview… Showing the previous capture until the requested detail is ready.</p>}
     {!result ? !error && <div className="uar-empty" role="status">Reading saved asset revisions…</div> : <>
       {view !== 'changes' && !graphPreview && <div className="uar-view-tools"><div>{(['left', 'right'] as const).filter(key => !single || key === 'right').map(key => <button key={key} className="lg-toolbar-control" aria-pressed={side === key} onClick={() => { const next = reviewObjects(result, key); const matches = object ? next.filter(candidate => object.id ? candidate.id === object.id : candidate.path === object.path && !candidate.id) : []; if (nativeRequested && meshSource && view === 'preview' && !result[key].geometry) setNativeSide(key); if (mapAsset && sceneRequested && sceneMode && !result[key].scene) setSceneSide(key); setSide(key); setSelected(matches.length === 1 ? matches[0].path : '') }}>{labels[key]}</button>)}</div><small>{objects.length.toLocaleString()} package objects</small></div>}
-      {hasGraphs && <div className="uar-graph" style={{ display: view === 'preview' ? 'flex' : 'none' }}><BlueprintDiff {...props} embedded refreshing={refreshing} files={undefined} comparison={result} onRetry={() => setRetry(value => value + 1)}/></div>}
-      {!(view === 'preview' && hasGraphs) && <div className={view === 'preview' ? 'uar-workspace uar-preview-workspace' + (showInspector ? ' uar-with-inspector' : '') : 'uar-workspace'}><section className="uar-content">
+      {hasGraphs && <div className="uar-graph" style={{ display: view === 'preview' ? 'flex' : 'none' }}><BlueprintDiff {...props} embedded refreshing={refreshing} files={undefined} comparison={result} focus={graphFocus?.capture === captureIdentity ? graphFocus : undefined} onRetry={() => setRetry(value => value + 1)}/></div>}
+      {semanticChanges && <BlueprintChangesView comparison={result} rawChanges={changes} labels={labels} onRaw={() => setSerializedChanges(true)} onOpenNode={(graphKey, nodeId) => { setGraphFocus({ capture: captureIdentity, graphKey, nodeId, requestId: crypto.randomUUID() }); setView('preview') }} />}
+      {view === 'changes' && hasGraphs && serializedChanges && <div className="uar-view-tools"><button className="lg-toolbar-control" onClick={() => setSerializedChanges(false)}>Back to Blueprint changes</button><span>Serialized records include generated data and package-local fingerprints.</span></div>}
+      {!(view === 'preview' && hasGraphs) && !semanticChanges && <div className={view === 'preview' ? 'uar-workspace uar-preview-workspace' + (showInspector ? ' uar-with-inspector' : '') : 'uar-workspace'}><section className="uar-content">
         {(view === 'contents' || view === 'changes') && <input className="uar-filter" aria-label="Filter asset objects" placeholder="Filter names, classes or paths…" value={filter} onChange={event => setFilter(event.target.value)}/>}
         {view === 'contents' && (inventory?.actors.length || meshFamily || sequenceFamily) ? <div className="uar-map-tools"><button className="lg-toolbar-control" aria-pressed={contentsMode === 'focused'} onClick={() => setContentsMode('focused')}>{inventory ? 'Actors and owned exports' : sequenceFamily ? 'Animation metadata' : 'Mesh metadata'}</button><button className="lg-toolbar-control" aria-pressed={contentsMode === 'all'} onClick={() => setContentsMode('all')}>All objects</button></div> : null}
         {view === 'contents' && contentsMode === 'focused' && inventory && inventory.actors.length > 0 && <MapContents objects={objects} selected={selected} filter={filter} visible={visible} onSelect={selectObject}/>}

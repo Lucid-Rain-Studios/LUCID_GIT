@@ -11,6 +11,7 @@ using UAssetAPI.UnrealTypes;
 static class GraphExtractor
 {
     const int ReaderVersion = 17;
+    internal static bool IsBlueprintClass(string name) => name is "Blueprint" or "WidgetBlueprint" or "AnimBlueprint" or "EditorUtilityBlueprint" or "EditorUtilityWidgetBlueprint";
     static string Name(UAsset a, int index) => index switch {
         > 0 when index <= a.Exports.Count => a.Exports[index - 1].ObjectName.ToString(),
         < 0 when -index <= a.Imports.Count => a.Imports[-index - 1].ObjectName.ToString(),
@@ -25,7 +26,7 @@ static class GraphExtractor
     }
     static JToken Simplify(UAsset a, JToken token) {
         if (token is JArray array) {
-            if (array.All(p => p["Name"] != null)) {
+            if (array.All(p => p is JObject field && field["Name"] != null)) {
                 var obj = new JObject();
                 foreach (var p in array) obj[p.Value<string>("Name")!] = Simplify(a, p);
                 return obj;
@@ -158,7 +159,7 @@ static class GraphExtractor
     }
     public static object Extract(UAsset a) {
         var graphs = new JArray(); var diagnostics = new List<string>();
-        var blueprint = a.Exports.FirstOrDefault(e => Name(a, e.ClassIndex.Index) is "Blueprint" or "WidgetBlueprint" or "AnimBlueprint");
+        var blueprint = a.Exports.FirstOrDefault(e => IsBlueprintClass(Name(a, e.ClassIndex.Index)));
         var primary = blueprint ?? a.Exports.FirstOrDefault(e => e.OuterIndex.Index == 0 && Name(a, e.ClassIndex.Index) != "MetaData");
         var assetClass = primary == null ? "" : ObjectPath(a, primary.ClassIndex.Index);
         var savedVersion = a.RecordedEngineVersion.Major > 0 ? $"{a.RecordedEngineVersion.Major}.{a.RecordedEngineVersion.Minor}.{a.RecordedEngineVersion.Patch}" : "Unknown";
@@ -169,7 +170,7 @@ static class GraphExtractor
             if (a.Exports[gi] is not NormalExport graph || !new[] { "EdGraph", "AnimationGraph", "AnimationStateMachineGraph", "AnimationTransitionGraph" }.Contains(Name(a, graph.ClassIndex.Index))) continue;
             var gp = Props(a, graph);
             var schema = gp.Value<string>("Schema") ?? "";
-            if (!new[] { "EdGraphSchema_K2", "AnimationGraphSchema", "AnimationStateMachineSchema", "AnimationTransitionSchema" }.Any(name => schema.EndsWith("." + name))) continue;
+            if (!new[] { "EdGraphSchema_K2", "WidgetGraphSchema", "AnimationGraphSchema", "AnimationStateMachineSchema", "AnimationTransitionSchema" }.Any(name => schema.EndsWith("." + name))) continue;
             var graphNodes = new JArray(); var graphDiagnostics = new List<string>();
             // Graph membership uses the explicit Nodes array, not an outer-index guess.
             var rawData = JArray.Parse(a.SerializeJsonObject(graph.Data));

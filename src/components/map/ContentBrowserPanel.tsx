@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { useStatusToastStore } from '@/stores/statusToastStore'
 import { FileDetailsSidePanel, isPreviewAsset } from '@/components/shared/FileDetailsSidePanel'
+import { isLocalizationFile } from '../../../electron/localizationTypes'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { BlueprintFileAction } from '@/components/shared/BlueprintFileAction'
 
@@ -340,7 +341,7 @@ export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPane
   }, [repoPath])
 
   useEffect(() => {
-    if (!selectedFile || isPreviewAsset(selectedFile)) {
+    if (!selectedFile || isPreviewAsset(selectedFile) || isLocalizationFile(selectedFile)) {
       setBlame([])
       setBlameLoading(false)
       return

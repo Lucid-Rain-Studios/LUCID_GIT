@@ -199,3 +199,74 @@ void Recovery(string mode) {
 }
 Recovery("valid"); Recovery("overflow"); Recovery("other"); Recovery("control");
 Console.WriteLine("4 tagged-recovery boundary/profile checks passed.");
+
+// Utility Blueprints serialize the same editor graphs under Blutility classes.
+// Preserve graph/node/pin data and the Blueprint property normalization path.
+foreach (var className in new[] { "EditorUtilityWidgetBlueprint", "EditorUtilityBlueprint" }) {
+    var utility = new UAsset(args[0], EngineVersion.UNKNOWN);
+    var before = Newtonsoft.Json.Linq.JObject.FromObject(GraphExtractor.Extract(utility));
+    var blueprint = utility.Exports.First(e => GraphExtractor.ObjectPath(utility, e.ClassIndex.Index) == "/Script/Engine.Blueprint");
+    var import = utility.Imports[-blueprint.ClassIndex.Index - 1];
+    import.ObjectName = new FName(utility, className);
+    utility.Imports.Add(new UAssetAPI.Import { ObjectName = new FName(utility, "/Script/Blutility"), ClassName = new FName(utility, "Package"), ClassPackage = new FName(utility, "/Script/CoreUObject"), OuterIndex = new FPackageIndex(0) });
+    import.OuterIndex = new FPackageIndex(-utility.Imports.Count);
+    var after = Newtonsoft.Json.Linq.JObject.FromObject(GraphExtractor.Extract(utility));
+    var classPath = "/Script/Blutility." + className;
+    var inventory = AssetExtractor.Extract(utility, classPath);
+    if (after.Value<string>("assetClass") != classPath || after.Value<string>("status") != "complete" ||
+        !Newtonsoft.Json.Linq.JToken.DeepEquals(before["graphs"], after["graphs"]) || inventory.Value<string>("family") != "blueprint")
+        throw new Exception(className + " did not retain its Blueprint graphs.");
+    var regular = AssetExtractor.Extract(utility, "/Script/Engine.Blueprint");
+    if (!Newtonsoft.Json.Linq.JToken.DeepEquals(regular["objects"], inventory["objects"]))
+        throw new Exception(className + " changed Blueprint property normalization.");
+    if (args.Length > 1) utility.Write(Path.Combine(args[1], className + ".uasset"));
+}
+Console.WriteLine("2 editor utility Blueprint class/graph/inventory checks passed.");
+
+// Localization metadata values preserve their names, types and nested values.
+foreach (var mode in new[] { "valid", "unknown", "negative", "truncated", "deep" }) {
+    var metadataAsset = new UAsset(EngineVersion.VER_UE5_4);
+    using var stream = new MemoryStream();
+    using (var writer = new AssetBinaryWriter(stream, Encoding.UTF8, true, metadataAsset)) {
+        void Pair(string name, int type) { writer.Write(new FString(name)); writer.Write(type); }
+        if (mode == "negative") writer.Write(-1);
+        else if (mode == "deep") {
+            for (var depth = 0; depth < 40; depth++) { writer.Write(1); Pair("nested", 4); }
+            writer.Write(0);
+        } else {
+            writer.Write(3);
+            Pair("note", mode == "unknown" ? 99 : 2); writer.Write(new FString("日本語 context"));
+            Pair("optional", 1); writer.Write(1);
+            Pair("values", 3); writer.Write(2);
+            writer.Write(2); writer.Write(new FString("array string"));
+            writer.Write(4); writer.Write(1); Pair("inside", 2); writer.Write(new FString("nested string"));
+        }
+    }
+    if (mode == "truncated") stream.SetLength(stream.Length - 3);
+    stream.Position = 0;
+    using var reader = new AssetBinaryReader(stream, metadataAsset);
+    try {
+        var metadata = reader.ReadLocMetadataObject();
+        if (mode != "valid") throw new Exception("Invalid localization metadata accepted: " + mode);
+        if (stream.Position != stream.Length || metadata.Values.Count != 3 || metadata.Values[0].Name != "note" ||
+            (string)metadata.Values[0].Value != "日本語 context" || (bool)metadata.Values[1].Value != true ||
+            ((List<UAssetAPI.UnrealTypes.FLocMetadataObject.FLocMetadataValue>)metadata.Values[2].Value).Count != 2)
+            throw new Exception("Localization metadata values or boundaries lost.");
+    } catch (Exception ex) when (mode != "valid" && ex is InvalidDataException or EndOfStreamException or InvalidOperationException) { }
+}
+Console.WriteLine("5 bounded localization metadata checks passed.");
+
+// WidgetGraphSchema inherits K2 pin/node serialization, including its EventGraph.
+var widgetSchemaAsset = new UAsset(args[0], EngineVersion.UNKNOWN);
+var originalWidgetGraphs = Newtonsoft.Json.Linq.JObject.FromObject(GraphExtractor.Extract(widgetSchemaAsset))["graphs"]!;
+foreach (var import in widgetSchemaAsset.Imports.Where(import => import.ObjectName.ToString() == "EdGraphSchema_K2")) import.ObjectName = new FName(widgetSchemaAsset, "WidgetGraphSchema");
+var widgetGraphs = Newtonsoft.Json.Linq.JObject.FromObject(GraphExtractor.Extract(widgetSchemaAsset));
+if (widgetGraphs.Value<string>("status") != "complete" || widgetGraphs["graphs"]!.Count() != originalWidgetGraphs.Count() ||
+    widgetGraphs["graphs"]!.Sum(graph => graph["nodes"]!.Count()) != originalWidgetGraphs.Sum(graph => graph["nodes"]!.Count()))
+    throw new Exception("Widget graph schema lost saved K2 nodes.");
+Console.WriteLine("Widget EventGraph schema nodes/pins check passed.");
+var nestedArrays = Newtonsoft.Json.Linq.JToken.Parse("[[{\"Name\":\"Item\",\"Value\":2}],3]");
+var simplifiedArrays = (Newtonsoft.Json.Linq.JToken)simplify.Invoke(null, [widgetSchemaAsset, nestedArrays])!;
+if (simplifiedArrays[0]!.Value<int>("Item") != 2 || (int)simplifiedArrays[1]! != 3)
+    throw new Exception("Blueprint nested array values were lost.");
+Console.WriteLine("Blueprint nested tagged/primitive array check passed.");

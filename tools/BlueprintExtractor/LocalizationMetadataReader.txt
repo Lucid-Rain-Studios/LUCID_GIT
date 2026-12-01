@@ -1,0 +1,45 @@
+    public FLocMetadataObject ReadLocMetadataObject()
+    {
+        // Independent bounded decoder for the engine's binary metadata layout.
+        // Types are int32; booleans use Unreal's int32 archive representation.
+        var remaining = 100000;
+        int Count() {
+            var count = ReadInt32();
+            if (count < 0 || count > remaining) throw new InvalidDataException("Localization metadata exceeds the entry limit.");
+            remaining -= count;
+            return count;
+        }
+        FLocMetadataObject Object(int depth) {
+            if (depth > 32) throw new InvalidDataException("Localization metadata is too deeply nested.");
+            var result = new FLocMetadataObject();
+            var count = Count();
+            for (var i = 0; i < count; i++) {
+                var key = ReadFString()?.Value ?? "";
+                var value = Value(depth + 1);
+                value.Name = key;
+                result.Values.Add(value);
+            }
+            return result;
+        }
+        FLocMetadataObject.FLocMetadataValue Value(int depth) {
+            if (depth > 32) throw new InvalidDataException("Localization metadata is too deeply nested.");
+            var type = (ELocMetadataType)ReadInt32();
+            object value;
+            switch (type) {
+                case ELocMetadataType.Boolean:
+                    var flag = ReadInt32();
+                    if (flag is not 0 and not 1) throw new InvalidDataException("Invalid localization metadata boolean.");
+                    value = flag == 1; break;
+                case ELocMetadataType.String: value = ReadFString()?.Value ?? ""; break;
+                case ELocMetadataType.Object: value = Object(depth + 1); break;
+                case ELocMetadataType.Array:
+                    var count = Count();
+                    var values = new List<FLocMetadataObject.FLocMetadataValue>();
+                    for (var i = 0; i < count; i++) values.Add(Value(depth + 1));
+                    value = values; break;
+                default: throw new InvalidDataException("Unsupported localization metadata type.");
+            }
+            return new FLocMetadataObject.FLocMetadataValue { Type = type, Value = value };
+        }
+        return Object(0);
+    }

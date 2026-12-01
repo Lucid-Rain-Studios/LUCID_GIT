@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..')
 const helper = path.join(root, 'tools/BlueprintExtractor/bin/Release/net10.0')
 const fixture = path.join(root, 'third_party/UAssetAPI/UAssetAPI.Tests/TestAssets/TestEditorAssets/TestActorBP.uasset')
 const { BlueprintRevisionService } = require(path.join(DIST, 'services/BlueprintRevisionService'))
-const read = file => JSON.parse(execFileSync('dotnet', [path.join(helper, 'BlueprintExtractor.dll'), file], { encoding: 'utf8', windowsHide: true }))
+const read = file => JSON.parse(execFileSync('dotnet', [path.join(helper, 'BlueprintExtractor.dll'), file], { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 }))
 test.afterAll(cleanup)
 
 test('serialized class routes arbitrarily named Blueprints and misleading non-Blueprint names', async () => {
@@ -36,6 +36,7 @@ test('UE 5.8 localized text keeps pin fields aligned and rejects truncated notes
   expect(output).toContain('3 tagged export static-index/empty/ambiguity checks passed.')
   expect(output).toContain('5 compiled tagged-text overlay checks passed.')
   expect(output).toContain('4 tagged-recovery boundary/profile checks passed.')
+  expect(output).toContain('2 editor utility Blueprint class/graph/inventory checks passed.')
 })
 
 
@@ -192,6 +193,37 @@ test('CPU extraction releases the repository slot before a write needs it', asyn
     await Promise.race([withRepoSlot(repo, 'write', async () => { release() }), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Reader retained the repository slot during CPU extraction.')), 2000) })])
   } finally { clearTimeout(timeout); release() }
   expect((await reading).right.document.status).toBe('complete')
+})
+
+test('real Blueprint with empty EventGraph opens populated functions and still permits the empty graph', async ({ page }) => {
+  const asset = process.env.BLUEPRINT_EMPTY_EVENT_ASSET
+  test.skip(!asset, 'Set BLUEPRINT_EMPTY_EVENT_ASSET to a Blueprint with an empty EventGraph')
+  const before = fs.readFileSync(asset), document = read(asset), dir = tmpDir('lg-blueprint-empty-event-')
+  expect(document.status).toBe('complete')
+  expect(document.graphs.find(graph => graph.name === 'EventGraph').nodes).toHaveLength(0)
+  const populated = document.graphs.find(graph => graph.nodes.length)
+  expect(populated).toBeTruthy()
+  const result = { left: { ref: 'ABSENT', status: 'absent' }, right: { ref: 'WORKING', path: path.basename(asset), status: 'ready', document } }
+  await require('esbuild').build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {BlueprintDiff} from './src/components/diff/BlueprintDiff';import './src/index.css';createRoot(document.getElementById('root')).render(<BlueprintDiff single repoPath="test" request={{filePath:'SaveGame.uasset',leftRef:'ABSENT',rightRef:'WORKING'}} onFallback={()=>{}}/>);`, resolveDir: root, loader: 'tsx' }, alias: { '@': path.join(root, 'src') }, outfile: path.join(dir, 'app.js'), bundle: true, format: 'esm' })
+  const server = http.createServer((req, res) => {
+    if (req.url === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); return res.end(`<html><link rel="stylesheet" href="/app.css"><style>html,body,#root{margin:0;width:100%;height:100%;display:flex}</style><div id="root"></div><script>window.lucidGit=new Proxy({blueprintCompare:async()=>(${JSON.stringify(result)}),blueprintCancel:async()=>{}},{get:(o,k)=>o[k]||(()=>{})});</script><script type="module" src="/app.js"></script></html>`) }
+    const target = req.url === '/blueprint/klee.js' ? path.join(root, 'public/blueprint/klee.js') : path.join(dir, req.url.slice(1))
+    res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript'); res.end(fs.readFileSync(target))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const errors = []; page.on('pageerror', error => errors.push(error.message))
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 }); await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await expect(page.locator('.bp-active-graph')).toHaveText('Viewing: ' + populated.name)
+    await expect(page.locator('.bp-empty')).toHaveCount(0)
+    await expect.poll(() => page.locator('canvas').evaluate(canvas => canvas.toDataURL().length)).toBeGreaterThan(10000)
+    await page.getByLabel('Select function or graph').click()
+    await page.getByRole('combobox', { name: 'Blueprint graph', exact: true }).click()
+    await page.getByRole('option').filter({ has: page.locator('.bp-choice-name', { hasText: /^EventGraph$/ }) }).click()
+    await expect(page.getByText('This graph has no serialized nodes.')).toBeVisible()
+    expect(errors).toEqual([])
+    expect(fs.readFileSync(asset)).toEqual(before)
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
 })
 
 test('real Klee canvas renders, pans, inspects and expands read-only without browser errors', async ({ page }) => {

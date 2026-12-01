@@ -8,6 +8,8 @@ import { CommitFilesModal } from '@/components/shared/CommitFilesModal'
 import { type BlueprintFileChoice } from '@/components/diff/BlueprintDiff'
 import { UnrealAssetReview } from '@/components/diff/UnrealAssetReview'
 import { isUnrealPackage } from '@/lib/unrealAssetReview'
+import { isLocalizationFile } from '../../../electron/localizationTypes'
+import { LocalizationPreview } from '../viewer/LocalizationPreview'
 import type { BlueprintRequest } from '@/ipc'
 import { useRepoStore } from '@/stores/repoStore'
 import { AssetBlame } from '@/components/blame/AssetBlame'
@@ -384,6 +386,10 @@ export function FileDetailsSidePanel({
     )
   }
 
+  if (isLocalizationFile(filePath)) {
+    const request = blueprintRequest
+    return <LocalizationPreview key={[repoPath, filePath, request?.leftRef, request?.rightRef, hash].join('|')} repoPath={repoPath} filePath={filePath} revision={request?.rightRef ?? hash} baseRevision={request && !blueprintSingle ? request.leftRef : undefined} oldPath={request?.oldPath} />
+  }
   if (isUnrealPackage(filePath)) {
     const request = blueprintRequest ?? { filePath, leftRef: 'ABSENT', rightRef: hash }
     return <BlueprintAssetPanel key={[repoPath, filePath, request.oldPath, request.leftRef, request.rightRef].join('|')} single={blueprintRequest ? blueprintSingle : true} request={request} files={blueprintFiles} repoPath={repoPath} filePath={filePath} hash={hash} remoteUrl={remoteUrl} revisionLabels={revisionLabels} onBlueprintUnsupported={onBlueprintUnsupported} />

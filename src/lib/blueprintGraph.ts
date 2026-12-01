@@ -50,7 +50,7 @@ function pinReferences(graph?: BlueprintGraph) {
   }
 }
 
-function semantic(node: BlueprintNode, reference: (value: unknown) => unknown) {
+function semanticValues(node: BlueprintNode, reference: (value: unknown) => unknown) {
   const properties = Object.fromEntries(Object.entries(node.properties).filter(([key]) => {
     if (presentationProperties.has(key)) return false
     // Stale compiler text/severity has no effect while its banner is inactive.
@@ -65,13 +65,14 @@ function semantic(node: BlueprintNode, reference: (value: unknown) => unknown) {
     // Reconstructing a Blueprint can regenerate an unused hidden pin's GUID.
     // Its type/default/flags still matter; a connected or referenced ID does too.
     const unusedHidden = !!(pin.flags & 1) && !links.length && !(Array.isArray(pin.subPins) && pin.subPins.length) && !pin.parent && !pin.passThrough && !referenced.has(pin.id)
-    return { ...rest, id: unusedHidden ? undefined : pin.id, tooltip: undefined,
+    return { ...rest, type: { ...pin.type, category: pin.type.category.toLowerCase(), subcategory: pin.type.subcategory?.toLowerCase() }, id: unusedHidden ? undefined : pin.id, tooltip: undefined,
       parent: reference(pin.parent), passThrough: reference(pin.passThrough),
       subPins: Array.isArray(pin.subPins) ? pin.subPins.map(reference) : pin.subPins,
       links: links.map(link => ({ node: link.node, pin: link.pin })).sort((a, b) => canonical(a).localeCompare(canonical(b))) }
   }).sort((a, b) => canonical(a).localeCompare(canonical(b)))
-  return canonical({ class: node.classPath, properties, pins })
+  return { class: node.classPath, properties, pins }
 }
+export function blueprintNodeValues(node: BlueprintNode, graph?: BlueprintGraph) { return semanticValues(node, pinReferences(graph)) }
 export function graphChanges(pair: GraphPair): GraphChange[] {
   const result: GraphChange[] = [], right = new Map(pair.right?.nodes.map(n => [n.id, n]) ?? [])
   const leftReference = pinReferences(pair.left), rightReference = pinReferences(pair.right)
@@ -84,7 +85,7 @@ export function graphChanges(pair: GraphPair): GraphChange[] {
     else {
       const commentChanged = l.comment !== r.comment
       const layoutChanged = l.x !== r.x || l.y !== r.y || l.width !== r.width || l.height !== r.height
-      const kind = semantic(l, leftReference) !== semantic(r, rightReference) ? 'modified' : commentChanged ? 'commented' : layoutChanged ? 'moved' : undefined
+      const kind = canonical(semanticValues(l, leftReference)) !== canonical(semanticValues(r, rightReference)) ? 'modified' : commentChanged ? 'commented' : layoutChanged ? 'moved' : undefined
       if (kind) result.push({ id: l.id, kind, title: r.title, left: l, right: r, commentChanged, layoutChanged })
     }
   }

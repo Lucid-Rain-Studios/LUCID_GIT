@@ -373,6 +373,8 @@ const api = {
   assetRenderThumbnail: async (): Promise<string | null> => null,
   assetExtractMetadata: (repoPath: string, filePath: string, ref: string) =>
     ipcRenderer.invoke(CHANNELS.ASSET_EXTRACT_METADATA, repoPath, filePath, ref),
+  localizationPreview: (repoPath: string, filePath: string, ref: string) =>
+    ipcRenderer.invoke(CHANNELS.LOCALIZATION_PREVIEW, repoPath, filePath, ref),
 
   // ── File-system watcher ───────────────────────────────────────────────────
   watchStatusChanges: (repoPath: string): Promise<void> =>

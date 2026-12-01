@@ -7,6 +7,7 @@ import { dependencyService } from '../services/DependencyService'
 import { heatmapService } from '../services/HeatmapService'
 import { forecastService } from '../services/ForecastService'
 import { assetDiffService } from '../services/AssetDiffService'
+import { previewLocalization } from '../services/LocalizationService'
 import { blueprintRevisionService } from '../services/BlueprintRevisionService'
 import { nativeSceneService } from '../services/NativeSceneService'
 import type { BlueprintRequest } from '../blueprintTypes'
@@ -1232,7 +1233,11 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     assetDiffService.renderThumbnail(repoPath, filePath, ref)
   )
 
-  handle(CHANNELS.ASSET_EXTRACT_METADATA, (_event, repoPath: string, filePath: string, ref: string) =>
+    handleRead(CHANNELS.LOCALIZATION_PREVIEW, (_event, repoPath: string, filePath: string, ref: string) =>
+      previewLocalization(repoPath, filePath, ref)
+    )
+
+    handle(CHANNELS.ASSET_EXTRACT_METADATA, (_event, repoPath: string, filePath: string, ref: string) =>
     assetDiffService.extractMetadata(repoPath, filePath, ref)
   )
 

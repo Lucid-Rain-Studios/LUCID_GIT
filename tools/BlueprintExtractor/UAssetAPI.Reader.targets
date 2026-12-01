@@ -4,6 +4,12 @@
     <ItemGroup>
       <Compile Remove="@(Compile)" Condition="'%(Compile.Filename)%(Compile.Extension)' == 'TextPropertyData.cs'" />
       <Compile Include="$(MSBuildThisFileDirectory)../../.blueprint-build/UAssetAPI/TextPropertyData.Reader.cs" />
+      <Compile Remove="@(Compile)" Condition="'%(Compile.Filename)%(Compile.Extension)' == 'AssetBinaryReader.cs' Or '%(Compile.Filename)%(Compile.Extension)' == 'FLocMetadataObject.cs' Or '%(Compile.Filename)%(Compile.Extension)' == 'StringTableExport.cs'" />
+      <Compile Include="$(MSBuildThisFileDirectory)../../.blueprint-build/UAssetAPI/AssetBinaryReader.Reader.cs" />
+      <Compile Include="$(MSBuildThisFileDirectory)../../.blueprint-build/UAssetAPI/FLocMetadataObject.Reader.cs" />
+      <Compile Include="$(MSBuildThisFileDirectory)../../.blueprint-build/UAssetAPI/StringTableExport.Reader.cs" />
+      <Compile Remove="@(Compile)" Condition="'%(Compile.Filename)%(Compile.Extension)' == 'UAsset.cs'" />
+      <Compile Include="$(MSBuildThisFileDirectory)../../.blueprint-build/UAssetAPI/UAsset.Reader.cs" />
     </ItemGroup>
   </Target>
 </Project>
