@@ -33,6 +33,11 @@ function saveRecentRepos(paths: string[]) {
   localStorage.setItem(RECENT_REPOS_KEY, JSON.stringify(paths))
 }
 
+function repoPathKey(path: string): string {
+  const key = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-z]:\//i.test(key) || key.startsWith('//') ? key.toLowerCase() : key
+}
+
 interface RepoState {
   unrealProject: UEProject | null
   unrealDetecting: boolean
@@ -92,13 +97,14 @@ export const useRepoStore = create<RepoState>((set, get) => ({
   prTick: 0,
 
   openRepo: async (path: string) => {
+    const selectedPath = path
     const generation = ++repoGeneration
     const request = ++statusRequest
     const branchesRequest = ++branchRequest
     const current = () => repoGeneration === generation && get().repoPath === path && statusRequest === request
     set({ isLoading: true, unrealDetecting: false, error: null })
     try {
-      if (!await window.lucidGit.isRepo(path)) throw new Error('This folder is not a Git repository.')
+      path = await window.lucidGit.repoRoot(path)
     } catch (error) {
       if (repoGeneration === generation) set({ isLoading: false, error: String(error) })
       return
@@ -106,7 +112,10 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     if (repoGeneration !== generation) return
     set({ repoPath: path, unrealProject: null, fileStatus: [], currentBranch: '', branches: [], isLoading: true, isSilentRefreshing: false, error: null })
     void get().refreshUnrealProject()
-    get().addRecentRepo(path)
+    // Repair saved subfolder entries as they are reopened; persist only roots.
+    const recent = [path, ...get().recentRepos.filter(p => repoPathKey(p) !== repoPathKey(selectedPath) && repoPathKey(p) !== repoPathKey(path))].slice(0, MAX_RECENT)
+    saveRecentRepos(recent)
+    set({ recentRepos: recent })
     const op = useOperationStore.getState()
     try {
       await op.run('Opening repository…', async () => {

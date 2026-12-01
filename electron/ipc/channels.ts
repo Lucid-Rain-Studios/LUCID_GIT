@@ -9,6 +9,7 @@ export const CHANNELS = {
 
   // Git core
   GIT_IS_REPO:       'git:is-repo',
+  GIT_REPO_ROOT:     'git:repo-root',
   GIT_CLONE:         'git:clone',
   GIT_STATUS:        'git:status',
   GIT_INDEX_DIAGNOSE: 'git:index-diagnose',

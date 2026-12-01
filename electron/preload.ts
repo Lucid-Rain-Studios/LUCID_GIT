@@ -69,6 +69,8 @@ const api = {
   // ── Git core ──────────────────────────────────────────────────────────────
   isRepo: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_IS_REPO, repoPath),
+  repoRoot: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.GIT_REPO_ROOT, repoPath),
   clone: (args: { url: string; dir: string; depth?: number }) =>
     ipcRenderer.invoke(CHANNELS.GIT_CLONE, args),
   status: (repoPath: string) =>

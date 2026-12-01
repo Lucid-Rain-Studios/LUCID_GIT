@@ -730,6 +730,7 @@ export interface LucidGitAPI {
 
   // Git core
   isRepo: (repoPath: string) => Promise<boolean>
+  repoRoot: (repoPath: string) => Promise<string>
   clone: (args: { url: string; dir: string; depth?: number }) => Promise<void>
   status: (repoPath: string) => Promise<FileStatus[]>
   diagnoseIndex: (repoPath: string) => Promise<IndexDiagnosis>

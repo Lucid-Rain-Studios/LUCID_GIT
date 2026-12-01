@@ -39,7 +39,7 @@ test('Unreal discovery keeps custom associations distinct from version and toler
 test('Repository open and refresh detect Unreal metadata; late responses cannot cross repository sessions', async () => {
   const pending = [], calls = []
   const api = {
-    isRepo: async () => true, status: async () => [], currentBranch: async () => 'main', branchList: async () => [], checkout: async () => {},
+    repoRoot: async p => p, status: async () => [], currentBranch: async () => 'main', branchList: async () => [], checkout: async () => {},
     ueDetect: repo => { calls.push(repo); return new Promise(resolve => pending.push(resolve)) },
   }
   const { useRepoStore: state } = component('src/stores/repoStore.ts', {

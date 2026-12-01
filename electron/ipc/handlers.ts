@@ -412,6 +412,10 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   })
 
   // ── Git — Phase 2 ──────────────────────────────────────────────────────────
+  handleRead(CHANNELS.GIT_REPO_ROOT, async (_event, repoPath: string) => {
+    return gitService.repoRoot(repoPath)
+  })
+
   handleRead(CHANNELS.GIT_IS_REPO, async (_event, repoPath: string) => {
     return gitService.isRepo(repoPath)
   })

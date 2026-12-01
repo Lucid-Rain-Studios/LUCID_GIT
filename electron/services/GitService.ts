@@ -381,6 +381,15 @@ class GitService {
     return exitCode === 0
   }
 
+  /** Resolve a selected subfolder to its own worktree root (not the common gitdir). */
+  async repoRoot(repoPath: string): Promise<string> {
+    const { exitCode, stdout, stderr } = await execSafe(['rev-parse', '--show-toplevel'], repoPath)
+    if (exitCode !== 0) throw new Error(stderr || 'This folder is not a Git repository.')
+    const root = stdout.replace(/[\r\n]+$/, '')
+    if (!root) throw new Error('This folder is not a Git working tree.')
+    return path.normalize(root)
+  }
+
   /** Clone a repository. Streams progress events if `onProgress` supplied. */
   async clone(
     args: { url: string; dir: string; depth?: number },
