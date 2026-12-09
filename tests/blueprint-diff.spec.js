@@ -319,7 +319,13 @@ test('graph dropdown uses compact change counts and preserves unavailable status
   harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs: left } }, right: { status: 'ready', document: { status: 'complete', graphs: right } } }
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   const labels = () => find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items.map(e => e.name + (e.detail ? ' ' + e.detail : ''))
-  expect(labels()).toEqual(['Same', 'Edit (1)', 'Layout (1)', 'Removed removed', 'Partial', 'Added added'])
+  expect(labels()).toEqual(['Edit (1)', 'Layout (1)', 'Removed removed', 'Partial', 'Added added'])
+  expect(find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.value).toBe('Edit')
+  const filter = () => find(harness.render('BlueprintDiff', props), e => e.type === 'input' && e.props.type === 'checkbox')
+  expect(filter().props.checked).toBe(true)
+  filter().props.onChange({ target: { checked: false } })
+  expect(labels()).toEqual(['Edit (1)', 'Layout (1)', 'Removed removed', 'Partial', 'Added added', 'Same No changes'])
+  expect(find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items.at(-1).muted).toBe(true)
   const items = find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items
   expect(items.find(e => e.name === 'Edit').color).toBe('var(--lg-warning)')
   expect(items.find(e => e.name === 'Removed').color).toBe('var(--lg-error)')
@@ -331,6 +337,25 @@ test('graph dropdown uses compact change counts and preserves unavailable status
     right[0].kind = kind
     expect(labels()[0]).toBe('Same comparison unavailable')
   }
+})
+
+test('unchanged-only comparisons explain the empty filter and single assets remain browsable', () => {
+  const graphs = [graph([node()])]
+  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+  harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs } }, right: { status: 'ready', document: { status: 'complete', graphs } } }
+  const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
+  const choice = tree => find(tree, e => e.props?.id === 'bp-graph-choice').props
+  let tree = harness.render('BlueprintDiff', props)
+  expect(choice(tree).items).toEqual([])
+  expect(choice(tree).selectedItem.name).toBe('EventGraph')
+  expect(find(tree, e => e.props?.role === 'status').props.children.join('')).toContain('No functions with decoded changes')
+  find(tree, e => e.type === 'input' && e.props.type === 'checkbox').props.onChange({ target: { checked: false } })
+  tree = harness.render('BlueprintDiff', props)
+  expect(choice(tree).items).toHaveLength(1)
+  expect(choice(tree).items[0]).toMatchObject({ name: 'EventGraph', detail: 'No changes', muted: true })
+  tree = harness.render('BlueprintDiff', { ...props, single: true })
+  expect(choice(tree).items).toHaveLength(1)
+  expect(choice(tree).items[0].muted).toBe(false)
 })
 
 

@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Check } from 'lucide-react'
 
-export interface BlueprintChoiceItem { value: string; name: string; detail?: string; color?: string; title?: string; prefix?: string }
+export interface BlueprintChoiceItem { value: string; name: string; detail?: string; color?: string; title?: string; prefix?: string; muted?: boolean }
 
-export function BlueprintChoice({ id, label, value, items, onChange }: { id: string; label: string; value: string; items: BlueprintChoiceItem[]; onChange(value: string): void }) {
+export function BlueprintChoice({ id, label, value, items, selectedItem, onChange }: { id: string; label: string; value: string; items: BlueprintChoiceItem[]; selectedItem?: BlueprintChoiceItem; onChange(value: string): void }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null)
-  const selected = items.find(item => item.value === value) ?? items[0]
+  const selected = items.find(item => item.value === value) ?? selectedItem ?? items[0]
   useEffect(() => {
     if (!open) return
     const buttons = root.current?.querySelectorAll<HTMLButtonElement>('[role=option]')

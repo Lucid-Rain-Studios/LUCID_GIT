@@ -76,6 +76,7 @@ export function BlueprintDiff({ focus, embedded = false, refreshing = false, onR
   const [result, setResult] = useState<BlueprintComparison | null>(null), [error, setError] = useState<string | null>(null), [retry, setRetry] = useState(0)
   const [expanded, setExpanded] = useState(false), [graphKey, setGraphKey] = useState(''), [selected, setSelected] = useState(''), [sync, setSync] = useState(true), [highlight, setHighlight] = useState(true), [inspector, setInspector] = useState(false)
   const [reading, setReading] = useState(false)
+  const [onlyChanged, setOnlyChanged] = useState(true)
   const capture = useRef('')
   const [graphHistory, setGraphHistory] = useState<string[]>([])
   const navigation = useRef<HTMLDetailsElement>(null)
@@ -109,10 +110,6 @@ export function BlueprintDiff({ focus, embedded = false, refreshing = false, onR
     return () => { cancelled = true; if (!comparison || retry > 0) void ipc.blueprintCancel(requestId).catch(() => {}) }
   }, [repoPath, filePath, oldPath, leftRef, rightRef, retry, comparison])
   const pairs = useMemo(() => pairGraphs(result?.left.document?.graphs ?? [], result?.right.document?.graphs ?? []), [result])
-  const pair = pairs.find(p => p.key === graphKey)
-    ?? pairs.find(p => p.name === 'EventGraph' && (p.right?.nodes.length || p.left?.nodes.length))
-    ?? pairs.find(p => p.right?.nodes.length || p.left?.nodes.length)
-    ?? pairs.find(p => p.name === 'EventGraph') ?? pairs[0]
   useEffect(() => {
     if (!focus || !pairs.some(pair => pair.key === focus.graphKey)) return
     setGraphKey(focus.graphKey); setSelected(focus.nodeId ?? ''); setInspector(!!focus.nodeId)
@@ -124,8 +121,19 @@ export function BlueprintDiff({ focus, embedded = false, refreshing = false, onR
     const changes = comparable && !single ? graphChanges(p) : []
     const status = single ? '' : !comparable ? 'comparison unavailable' : !p.left ? 'added' : !p.right ? 'removed' : changes.length ? `(${changes.length})` : ''
     const suffix = status
-    return { pair: p, changes, label: p.name + (suffix ? ` (${suffix})` : ''), detail: suffix, color: single ? 'var(--lg-warning)' : !comparable ? 'var(--lg-text-secondary)' : !p.left ? 'var(--lg-success)' : !p.right ? 'var(--lg-error)' : 'var(--lg-warning)' }
+    const unchanged = comparable && !single && !!p.left && !!p.right && p.left.complete && p.right.complete && !changes.length
+    return { pair: p, changes, unchanged, label: p.name + (suffix ? ` (${suffix})` : ''), detail: suffix, color: single ? 'var(--lg-warning)' : !comparable ? 'var(--lg-text-secondary)' : !p.left ? 'var(--lg-success)' : !p.right ? 'var(--lg-error)' : 'var(--lg-warning)' }
   }), [pairs, comparable, single])
+  const visibleEntries = useMemo(() => {
+    if (single || !comparable) return graphEntries
+    return [...graphEntries.filter(entry => !entry.unchanged), ...(onlyChanged ? [] : graphEntries.filter(entry => entry.unchanged))]
+  }, [graphEntries, single, comparable, onlyChanged])
+  const pair = pairs.find(p => p.key === graphKey)
+    ?? (comparable && !single ? graphEntries.find(entry => entry.pair.name === 'EventGraph' && (entry.changes.length || !entry.pair.left || !entry.pair.right) && (entry.pair.right?.nodes.length || entry.pair.left?.nodes.length))?.pair : undefined)
+    ?? (comparable && !single ? graphEntries.find(entry => !entry.unchanged && (entry.changes.length || !entry.pair.left || !entry.pair.right) && (entry.pair.right?.nodes.length || entry.pair.left?.nodes.length))?.pair : undefined)
+    ?? pairs.find(p => p.name === 'EventGraph' && (p.right?.nodes.length || p.left?.nodes.length))
+    ?? pairs.find(p => p.right?.nodes.length || p.left?.nodes.length)
+    ?? pairs.find(p => p.name === 'EventGraph') ?? pairs[0]
   const changes = graphEntries.find(entry => entry.pair === pair)?.changes ?? []
   const currentWires = useMemo(() => pair && comparable && !single ? wireChanges(pair) : [], [pair, comparable, single])
   const leftWires = useMemo(() => Object.fromEntries(highlight ? (currentWires ?? []).filter(c => c.kind !== 'added').map(c => [c.id, c.kind]) : []), [currentWires, highlight])
@@ -177,8 +185,10 @@ export function BlueprintDiff({ focus, embedded = false, refreshing = false, onR
           {!embedded && <><label htmlFor="bp-file-choice">{single ? 'Blueprint file' : 'Changed Blueprint file'}</label>
           {files?.length ? <BlueprintChoice id="bp-file-choice" label="Blueprint file" value={String(currentFile)} items={files.map((file, i) => ({ value: String(i), name: file.path.includes('/') ? '.../' + file.path.split('/').pop() : file.path, prefix: file.stage ?? file.label?.match(/^(Unstaged|Staged)\b/)?.[1], title: file.path }))} onChange={value => { if (navigation.current) navigation.current.open = false; files[Number(value)]?.onSelect() }}/> : <div className="bp-navigation-file" title={request.filePath}>{request.filePath}</div>}
           </>}<label htmlFor="bp-graph-choice">Graph / function</label>
-          <BlueprintChoice id="bp-graph-choice" label="Blueprint graph" value={pair?.key ?? ''} items={graphEntries.map(entry => ({ value: entry.pair.key, name: entry.pair.name, detail: entry.detail, color: entry.color }))} onChange={key => { setGraphHistory([]); chooseGraph(key) }}/>
-          <small>{pairs.length} graph{pairs.length === 1 ? '' : 's'} in this {single ? 'asset' : 'comparison'}</small>
+          {!single && comparable && <label className="bp-function-filter"><input type="checkbox" checked={onlyChanged} onChange={event => setOnlyChanged(event.target.checked)}/>Only show functions with changes</label>}
+          <BlueprintChoice id="bp-graph-choice" label="Blueprint graph" value={pair?.key ?? ''} selectedItem={pair ? { value: pair.key, name: pair.name } : undefined} items={visibleEntries.map(entry => ({ value: entry.pair.key, name: entry.pair.name, detail: entry.unchanged ? 'No changes' : entry.detail, color: entry.unchanged ? 'var(--lg-text-secondary)' : entry.color, muted: entry.unchanged }))} onChange={key => { setGraphHistory([]); chooseGraph(key) }}/>
+          {!single && comparable && onlyChanged && !visibleEntries.length && <small role="status">No functions with decoded changes. Uncheck the filter to browse all functions.</small>}
+          <small>{visibleEntries.length} of {pairs.length} graph{pairs.length === 1 ? '' : 's'} shown{!single && comparable && graphEntries.some(entry => !entry.unchanged && !entry.changes.length && entry.pair.left && entry.pair.right) ? ' · Includes incomplete comparisons' : ''}</small>
         </div>
       </details>
       {graphHistory.length > 0 && <button className="lg-toolbar-control" onClick={() => { const previous = graphHistory[graphHistory.length - 1]; setGraphHistory(history => history.slice(0, -1)); chooseGraph(previous) }}>Back to graph</button>}

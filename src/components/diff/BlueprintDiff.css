@@ -347,6 +347,9 @@
 .bp-choice-list>button[aria-selected=true],.bp-choice-list>button:focus-visible { background:rgba(var(--lg-accent-rgb),.1); }
 .bp-choice-check { flex-shrink:0; color:var(--lg-accent); }
 .bp-choice-check.hidden { visibility:hidden; }
+.bp-choice-list>button.bp-choice-unchanged { opacity:.6; }
+.bp-navigation-panel .bp-function-filter { display:flex; align-items:center; gap:8px; font-weight:400; cursor:pointer; }
+.bp-function-filter input { flex-shrink:0; accent-color:var(--lg-accent); }
 .bp-navigation:not([open])>.bp-navigation-panel { display:none; }
 .bp-navigation-panel label { font-weight:600; }
 .bp-navigation-panel select { width:100%; max-width:none; min-width:0; flex:none; }

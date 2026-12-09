@@ -276,6 +276,13 @@ test('real Klee canvas renders, pans, inspects and expands read-only without bro
     }
     await page.getByLabel('Select function or graph').click()
     const graphMenu = page.getByRole('combobox', { name: 'Blueprint graph', exact: true })
+    const functionFilter = page.getByRole('checkbox', { name: 'Only show functions with changes' })
+    await expect(functionFilter).toBeChecked()
+    await graphMenu.click()
+    await expect(page.getByRole('option')).toHaveCount(1)
+    await expect(page.getByRole('option')).toContainText('EventGraph')
+    await page.keyboard.press('Escape')
+    await functionFilter.uncheck()
     const otherGraph = document.graphs.find(g => g.name !== 'EventGraph').name
     await graphMenu.click(); await page.getByRole('option').filter({ has: page.locator('.bp-choice-name', { hasText: otherGraph }) }).click()
     await expect(page.locator('.bp-active-graph')).toHaveText('Viewing: ' + otherGraph)
