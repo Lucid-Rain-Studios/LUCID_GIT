@@ -72,7 +72,7 @@ for (const pullFirst of [false, true]) {
     }).exports.registerHandlers()
     await handlers.get(CHANNELS.GIT_PUSH)({ sender: { isDestroyed: () => true } }, repo)
     expect(unlocked.sort()).toEqual(pullFirst
-      ? ['asset.uasset', 'restored.uasset']
+      ? ['asset.uasset', 'incoming.uasset', 'restored.uasset']
       : ['asset.uasset', 'moved.uasset', 'restored.uasset'])
     expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
   })
@@ -89,7 +89,46 @@ test('a successful push redirected away from main retains its locks', async () =
   expect(git(remote, 'rev-parse', 'main')).toBe(previousMain)
   expect(result.filesAhead).toEqual([])
   expect(result.unlockScanError).toContain('expected origin branch')
+  expect(result.publishedHead).toBeUndefined()
 })
+
+for (const outgoing of [false, true]) {
+  test(`push reconsiders already-published locks (${outgoing ? 'new commit' : 'everything up to date'})`, async () => {
+    const { repo } = repoFixture()
+    git(repo, 'checkout', '-q', 'main')
+    const names = ['old.uasset', 'dirty.uasset', 'staged.uasset', 'foreign.uasset', 'literal[1].uasset', 'literal1.uasset']
+    for (const name of names) fs.writeFileSync(path.join(repo, name), 'published')
+    git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'publish assets'); git(repo, 'push', '-q')
+    if (outgoing) {
+      fs.writeFileSync(path.join(repo, 'new.txt'), 'new commit')
+      git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'unrelated outgoing change')
+    }
+    fs.writeFileSync(path.join(repo, 'dirty.uasset'), 'local work')
+    fs.writeFileSync(path.join(repo, 'staged.uasset'), 'staged work'); git(repo, 'add', 'staged.uasset')
+    fs.writeFileSync(path.join(repo, 'literal1.uasset'), 'unrelated local work')
+    fs.writeFileSync(path.join(repo, 'untracked.uasset'), 'not published')
+    const head = git(repo, 'rev-parse', 'HEAD'), index = git(repo, 'diff', '--cached', '--binary')
+    const handlers = new Map(), unlocked = []
+    const { CHANNELS } = require(path.join(DIST, 'ipc/channels'))
+    component('electron/ipc/handlers.ts', {
+      electron: { ipcMain: { handle: (name, fn) => handlers.set(name, fn) } }, './channels': { CHANNELS },
+      '../util/repo-gate': { withRepoSlot: (_, __, fn) => fn() },
+      '../services/GitService': { gitService },
+      '../services/AuthService': { authService: { listAccounts: () => ({ currentAccountId: '1', accounts: [{ userId: '1', login: 'me' }] }) } },
+      '../services/LockService': { lockService: {
+        listLocks: async () => [...names, 'untracked.uasset', 'missing.uasset'].map(file => ({
+          id: file, path: file, owner: { login: file === 'foreign.uasset' ? 'other' : 'Me' },
+        })),
+        unlockFiles: async (_, targets) => { unlocked.push(...targets.map(target => target.filePath)); return { failed: [] } },
+      } },
+    }).exports.registerHandlers()
+    await handlers.get(CHANNELS.GIT_PUSH)({ sender: { isDestroyed: () => true } }, repo)
+    expect(unlocked.sort()).toEqual(['literal[1].uasset', 'old.uasset'])
+    expect(git(repo, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(repo, 'diff', '--cached', '--binary')).toBe(index)
+    expect(fs.readFileSync(path.join(repo, 'dirty.uasset'), 'utf8')).toBe('local work')
+  })
+}
 
 test('override publishes once with URL-specific verification disabled and keeps config, hooks and default branch intact', async () => {
   const { repo, remote } = repoFixture()

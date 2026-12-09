@@ -475,6 +475,18 @@ class GitService {
     })
   }
 
+  /** Read only selected tree entries; no asset downloads or working-tree scan. */
+  async trackedPathsAtCommit(repoPath: string, commit: string, paths: string[]): Promise<string[]> {
+    const tracked = new Set<string>()
+    await runInPathChunks([...new Set(paths)], async chunk => {
+      const { stdout } = await exec([
+        '--literal-pathspecs', 'ls-tree', '-r', '--full-tree', '--name-only', '-z', commit, '--', ...chunk,
+      ], repoPath)
+      for (const file of nulPaths(stdout)) tracked.add(file)
+    })
+    return [...tracked]
+  }
+
   /**
    * Status for background monitors only (PR monitor, conflict forecast).
    *
@@ -779,7 +791,7 @@ class GitService {
   }
 
   /** Push current branch to its upstream. Streams progress and returns the pre-push metadata. */
-  async push(repoPath: string, onProgress?: ProgressCallback, force = false, lockOverride?: PushLockOverride): Promise<{ branch: string; filesAhead: string[]; unlockScanError?: string }> {
+  async push(repoPath: string, onProgress?: ProgressCallback, force = false, lockOverride?: PushLockOverride): Promise<{ branch: string; filesAhead: string[]; publishedHead?: string; unlockScanError?: string }> {
     if (lockOverride && force) throw new Error('Lock overrides cannot be combined with force push.')
     if (!force) {
       onProgress?.({ id: 'push-fetch', label: 'Fetching before push', status: 'running', progress: 4 })
@@ -810,18 +822,19 @@ class GitService {
     let scannedHead: string | undefined
     const upstream = upstreamRes.stdout.trim()
     const destinationRef = `refs/remotes/origin/${branch}`
-    if (!lockOverride && hasPublishedBranch && upstreamRes.exitCode === 0 && upstream) {
+    if (!lockOverride) {
       try {
-        const tips = await exec(['rev-parse', destinationRef, 'HEAD'], repoPath)
-        const [base, head] = tips.stdout.trim().split(/\s+/)
-        scannedHead = head
-        const range = `${base}..${head}`
-        // Keep the final tree delta and include paths changed only in intermediate commits.
-        const [net, outgoing] = await Promise.all([
-          exec(['diff', '--name-only', '--no-renames', '-z', range], repoPath),
-          force ? Promise.resolve([]) : this.changedPathsInCommits(repoPath, [range]),
-        ])
-        filesAhead = [...new Set([...nulPaths(net.stdout), ...outgoing])]
+        scannedHead = (await exec(['rev-parse', '--verify', 'HEAD'], repoPath)).stdout.trim()
+        if (hasPublishedBranch && upstreamRes.exitCode === 0 && upstream) {
+          const base = (await exec(['rev-parse', destinationRef], repoPath)).stdout.trim()
+          const range = `${base}..${scannedHead}`
+          // Keep the final tree delta and include paths changed only in intermediate commits.
+          const [net, outgoing] = await Promise.all([
+            exec(['diff', '--name-only', '--no-renames', '-z', range], repoPath),
+            force ? Promise.resolve([]) : this.changedPathsInCommits(repoPath, [range]),
+          ])
+          filesAhead = [...new Set([...nulPaths(net.stdout), ...outgoing])]
+        }
       } catch (error) {
         unlockScanError = 'Could not check which pushed files are eligible to unlock. ' + String(error)
       }
@@ -854,7 +867,8 @@ class GitService {
     onProgress?.({ id: 'push-connect', label: 'Connecting to remote', status: 'running', progress: 12 })
     // Push is idempotent, so replaying a partially-completed push is safe.
     await this.withRemote(repoPath, () => this.withStalePackRetry(repoPath, () => execWithProgress(pushArgs, repoPath, onProgress), onProgress))
-    if (filesAhead.length) {
+    let publishedHead: string | undefined
+    if (scannedHead) {
       try {
         const [tips, urls] = await Promise.all([
           exec(['rev-parse', destinationRef, 'HEAD'], repoPath),
@@ -864,12 +878,13 @@ class GitService {
         if (published !== scannedHead || current !== scannedHead || urls.stdout.trim() !== remoteUrl) {
           throw new Error('Could not confirm the scanned commit on the expected origin branch.')
         }
+        publishedHead = scannedHead
       } catch (error) {
         filesAhead = []
         unlockScanError = String(error)
       }
     }
-    return { branch, filesAhead, unlockScanError }
+    return { branch, filesAhead, publishedHead, unlockScanError }
   }
 
   /**

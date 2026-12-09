@@ -73,20 +73,21 @@ test('scoped status preserves real LFS edits, detects both index and working cha
   expect(git(repo, 'diff', '--cached', '--binary')).toBe(index)
 })
 
-test('post-push checks only owned outgoing locks and retains all locks if status fails', async () => {
-  const handlers = new Map(), targets = [], queries = [], notices = []
-  let fail = false
+test('post-push checks only owned published locks and retains all locks if verification fails', async () => {
+  const handlers = new Map(), targets = [], queries = [], treeQueries = [], notices = []
+  let fail = false, failTree = false
   const { CHANNELS } = require(path.join(DIST, 'ipc/channels'))
   component('electron/ipc/handlers.ts', {
     electron: { ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) } }, './channels': { CHANNELS },
     '../util/repo-gate': { withRepoSlot: (_, __, fn) => fn() },
     '../services/GitService': { gitService: {
-      invalidateStatusCache() {}, push: async () => ({ branch: 'main', filesAhead: ['clean', 'dirty', 'renamed', 'foreign'] }), defaultBranch: async () => 'main',
+      invalidateStatusCache() {}, push: async () => ({ branch: 'main', filesAhead: ['clean', 'dirty', 'renamed', 'foreign'], publishedHead: 'published' }), defaultBranch: async () => 'main',
+      trackedPathsAtCommit: async (_, commit, paths) => { treeQueries.push([commit, paths]); if (failTree) throw Error('tree failed'); return ['retained'] },
       statusPaths: async (_, paths) => { queries.push(paths); if (fail) throw Error('scan failed'); return [{ path: 'dirty' }, { path: 'new-name', originalPath: 'renamed' }] },
     } },
     '../services/AuthService': { authService: { listAccounts: () => ({ currentAccountId: '1', accounts: [{ userId: '1', login: 'me' }] }) } },
     '../services/LockService': { lockService: {
-      listLocks: async () => ['clean', 'dirty', 'renamed', 'foreign', 'unpublished'].map(p => ({ id: p, path: p, owner: { login: p === 'foreign' ? 'other' : 'me' } })),
+      listLocks: async () => ['clean', 'dirty', 'renamed', 'foreign', 'unpublished', 'retained'].map(p => ({ id: p, path: p, owner: { login: p === 'foreign' ? 'other' : 'me' } })),
       unlockFiles: async (_, files) => { targets.push(...files); return { failed: [] } },
     } },
     '../services/LogService': { logService: { error() {} } },
@@ -94,11 +95,35 @@ test('post-push checks only owned outgoing locks and retains all locks if status
   }).exports.registerHandlers()
   const event = { sender: { isDestroyed: () => false, send() {} } }
   await handlers.get(CHANNELS.GIT_PUSH)(event, 'repo')
-  expect(queries).toEqual([['clean', 'dirty', 'renamed']])
-  expect(targets).toEqual([{ filePath: 'clean', lockId: 'clean' }])
+  expect(treeQueries).toEqual([['published', ['unpublished', 'retained']]])
+  expect(queries).toEqual([['clean', 'dirty', 'renamed', 'retained']])
+  expect(targets).toEqual([{ filePath: 'clean', lockId: 'clean' }, { filePath: 'retained', lockId: 'retained' }])
   targets.length = 0; fail = true
   await handlers.get(CHANNELS.GIT_PUSH)(event, 'repo')
   expect(targets).toEqual([]); expect(notices).toEqual(['locks-retained'])
+  fail = false; failTree = true
+  await handlers.get(CHANNELS.GIT_PUSH)(event, 'repo')
+  expect(targets).toEqual([]); expect(notices).toEqual(['locks-retained', 'locks-retained'])
+})
+
+test('published lock tree reads are literal, bounded, deduplicated and fail closed', async () => {
+  const calls = [], paths = Array.from({ length: 300 }, (_, i) => `Content/${'long'.repeat(30)}/${i}[1].uasset`)
+  let fail = false
+  const service = component('electron/services/GitService.ts', {
+    '../util/dugite-exec': { exec: async (args) => {
+      calls.push(args)
+      if (fail) throw Error('tree failed')
+      return { stdout: args.slice(args.indexOf('--') + 1).join('\0') + '\0' }
+    } },
+  }).exports.gitService
+  expect(await service.trackedPathsAtCommit('repo', 'published', [])).toEqual([])
+  expect(calls).toHaveLength(0)
+  expect(await service.trackedPathsAtCommit('repo', 'published', [...paths, paths[0]])).toEqual(paths)
+  expect(calls.length).toBeGreaterThan(1)
+  expect(calls.every(args => args.slice(0, 8).join(' ') === '--literal-pathspecs ls-tree -r --full-tree --name-only -z published --')).toBe(true)
+  expect(calls.every(args => args.join(' ').length < 7500)).toBe(true)
+  fail = true
+  await expect(service.trackedPathsAtCommit('repo', 'published', paths)).rejects.toThrow('tree failed')
 })
 
 for (const operation of ['Fetch', 'Pull']) test(`${operation} refreshes only the required Git state once`, async () => {

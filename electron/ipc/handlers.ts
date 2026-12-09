@@ -467,7 +467,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
 
   handle(CHANNELS.GIT_PUSH, async (event, repoPath: string, force?: boolean, lockOverride?: import('../pushTypes').PushLockOverride) => {
     if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, { id: 'push-prepare', label: 'Preparing push', status: 'running', progress: 3 })
-    const { branch, filesAhead, unlockScanError } = await gitService.push(repoPath, (step) => {
+    const { branch, filesAhead, publishedHead, unlockScanError } = await gitService.push(repoPath, (step) => {
       if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, step)
     }, force === true, lockOverride)
     const reportUnlockFailure = (detail: string) => {
@@ -478,7 +478,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       } catch (error) { logService.error('push.unlock-notice', String(error)) }
     }
 
-    if (!lockOverride && (filesAhead.length > 0 || unlockScanError)) {
+    if (!lockOverride && (filesAhead.length > 0 || publishedHead || unlockScanError)) {
       try {
         const defaultBranch = await gitService.defaultBranch(repoPath)
         if (branch.trim() === defaultBranch && unlockScanError) {
@@ -489,7 +489,16 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
           if (currentLogin) {
             const locks = await lockService.listLocks(repoPath)
             const pushedFiles = new Set(filesAhead)
-            const candidates = locks.filter(lock => isGitHubLockOwner(lock, currentLogin) && pushedFiles.has(lock.path))
+            const owned = locks.filter(lock => isGitHubLockOwner(lock, currentLogin))
+            const retained = owned.filter(lock => !pushedFiles.has(lock.path))
+            // Reconsider retained/reacquired locks even on an up-to-date push.
+            // Missing paths qualify only if this push actually published their deletion.
+            if (publishedHead && retained.length) {
+              const publishedPaths = await gitService.trackedPathsAtCommit(repoPath, publishedHead,
+                retained.map(lock => lock.path))
+              for (const file of publishedPaths) pushedFiles.add(file)
+            }
+            const candidates = owned.filter(lock => pushedFiles.has(lock.path))
             const dirty = new Set((await gitService.statusPaths(repoPath, candidates.map(lock => lock.path)))
               .flatMap(file => file.originalPath ? [file.path, file.originalPath] : [file.path]))
             const result = await lockService.unlockFiles(
