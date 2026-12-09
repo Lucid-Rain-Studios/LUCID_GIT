@@ -25,7 +25,7 @@ test('lock listing shares concurrent refreshes and arms its deadline after the L
   await flush()
   expect(deadlines).toEqual([]); expect(requests).toBe(0)
   writer.resolve(); await writing; await flush()
-  expect(deadlines).toEqual([{ ms: 30000, label: 'lock:list' }]); expect(requests).toBe(1)
+  expect(deadlines).toEqual([{ ms: 180000, label: 'lock:list' }]); expect(requests).toBe(1)
   network.resolve()
   expect(await first).toEqual(await second)
   await service.listLocks('repo')

@@ -139,8 +139,9 @@ class LockService {
     if (pending && pending.accountId === accountId) return pending.promise
     // The deadline belongs to the listing, not time spent waiting for an
     // existing LFS operation. Share refreshes without reusing stale results.
+    // Large repositories can take over a minute to page through server locks.
     const list = () => withGitTimeout(
-      () => this.listLocksUnguarded(repoPath, undefined, true), 30_000, 'lock:list',
+      () => this.listLocksUnguarded(repoPath, undefined, true), 180_000, 'lock:list',
     )
     const promise = this.withLfsLock(repoPath, async () => {
       try {
