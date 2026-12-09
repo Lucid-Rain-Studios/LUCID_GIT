@@ -30,7 +30,7 @@ export function BlueprintChoice({ id, label, value, items, selectedItem, onChang
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : event.key === 'ArrowDown' ? (index + 1) % buttons.length : event.key === 'ArrowUp' ? (index + buttons.length - 1) % buttons.length : -1
       if (next >= 0) { event.preventDefault(); buttons[next]?.focus() }
     }}>
-      {items.map(item => <button type="button" role="option" aria-selected={item.value === value} tabIndex={-1} key={item.value} title={item.title ?? item.name} onClick={() => { close(); onChange(item.value) }}>
+      {items.map(item => <button type="button" role="option" className={item.muted ? 'bp-choice-unchanged' : undefined} aria-selected={item.value === value} tabIndex={-1} key={item.value} title={item.title ?? item.name} onClick={() => { close(); onChange(item.value) }}>
         {row(item)}<Check size={13} className={item.value === value ? 'bp-choice-check' : 'bp-choice-check hidden'}/>
       </button>)}
     </div>}
