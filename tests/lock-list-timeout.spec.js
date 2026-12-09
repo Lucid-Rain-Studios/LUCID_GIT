@@ -5,9 +5,10 @@ const path = require('path')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
-function setup(deadline = fn => fn()) {
+function setup(deadline = fn => fn(), gitService = {}) {
   let account = 'A'
   const { lockService } = component('electron/services/LockService.ts', {
+    './GitService': { gitService },
     './AuthService': { authService: { listAccounts: () => ({ currentAccountId: account }) } },
     '../util/dugite-exec': { withGitTimeout: deadline },
   }).exports
@@ -69,4 +70,17 @@ test('a real execution deadline rejects a stalled refresh and releases the LFS q
   expect(service.pendingLists.size).toBe(0); expect(service.lfsQueues.size).toBe(0)
   service.listLocksUnguarded = async () => []
   expect(await service.listLocks('repo')).toEqual([])
+})
+
+test('concurrent lock checks rebuild a truncated cache once and require a server response', async () => {
+  let clears = 0, lists = 0
+  const { service } = setup(undefined, { clearLfsLockCache: async () => ++clears })
+  service.listLocksUnguarded = async () => {
+    if (!lists++) throw Error('lock cache initialization: problem reading updated key/value data from lockcache.db: unexpected EOF')
+    throw Error('server unreachable')
+  }
+  const results = await Promise.allSettled([service.listLocks('repo'), service.listLocks('repo')])
+  expect(clears).toBe(1)
+  expect(lists).toBe(2)
+  for (const result of results) expect(result.reason.message).toBe('server unreachable')
 })

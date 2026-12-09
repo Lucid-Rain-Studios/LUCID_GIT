@@ -3471,17 +3471,10 @@ ${lastError}` : '')
    */
   async clearLfsLockCache(repoPath: string): Promise<number> {
     const paths = await this.findLfsLockCacheFiles(repoPath)
-    let deleted = 0
-    await Promise.all(paths.map(async filePath => {
-      try {
-        await fs.promises.rm(filePath, { force: true })
-        deleted++
-      } catch {
-        // Best-effort; a locked/permission-denied file is left for the deeper
-        // "Clear Cache & Refresh" maintenance flow to report.
-      }
-    }))
-    return deleted
+    for (const filePath of paths) {
+      await fs.promises.rm(filePath, { force: true })
+    }
+    return paths.length
   }
 
   private async inspectLfsLockCacheFile(repoPath: string, filePath: string): Promise<LfsLockCacheFile> {

@@ -139,9 +139,21 @@ class LockService {
     if (pending && pending.accountId === accountId) return pending.promise
     // The deadline belongs to the listing, not time spent waiting for an
     // existing LFS operation. Share refreshes without reusing stale results.
-    const promise = this.withLfsLock(repoPath, () => withGitTimeout(
+    const list = () => withGitTimeout(
       () => this.listLocksUnguarded(repoPath, undefined, true), 30_000, 'lock:list',
-    ))
+    )
+    const promise = this.withLfsLock(repoPath, async () => {
+      try {
+        return await list()
+      } catch (error) {
+        // Only decoder errors justify clearing the cache. Network timeouts
+        // and authentication failures must still block staging.
+        if (!/lockcache\.db:\s*(?:(?:unexpected )?EOF\b|gob:)/i.test(String(error))) throw error
+        this.authoritative.delete(repoPath)
+        if (!await gitService.clearLfsLockCache(repoPath)) throw error
+        return list()
+      }
+    })
     const entry = { accountId, promise }
     this.pendingLists.set(repoPath, entry)
     try {
