@@ -7,11 +7,14 @@ const { gitService } = require(path.join(DIST, 'services/GitService'))
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function harness(files, ipc, options = {}) {
-  const confirmations = [], unlocked = [], errors = [], batches = []
+  const confirmations = [], unlocked = [], errors = [], batches = [], prompts = []
   const c = component('src/components/changes/FileTree.tsx', {
     '@/ipc': { ipc: { mergeInProgress: async () => null, ...ipc } },
     '@/stores/operationStore': { useOperationStore: store({ run: (_, fn) => fn() }) },
-    '@/stores/dialogStore': { useDialogStore: store({ confirm: async args => { confirmations.push(args); return options.confirm !== false } }) },
+    '@/stores/dialogStore': { useDialogStore: store({
+      confirm: async args => { confirmations.push(args); return options.confirm !== false },
+      prompt: async args => { prompts.push(args); return options.stashMessage ?? null },
+    }) },
     '@/stores/authStore': { useAuthStore: store({ accounts: [{ userId: 'me', login: 'me' }], currentAccountId: 'me' }) },
     '@/stores/lockStore': { useLockStore: store({ unlockFiles: async (_, targets) => {
       batches.push(targets); unlocked.push(...targets.map(target => target.filePath))
@@ -24,7 +27,7 @@ function harness(files, ipc, options = {}) {
     deferredStagePaths: new Set(), onToggleDeferredStagePath() {}, onSetDeferredStagePaths() {},
   })
   const render = () => c.render('FileTree', props)
-  return { c, render, confirmations, unlocked, errors, batches }
+  return { c, render, confirmations, unlocked, errors, batches, prompts }
 }
 const changed = { path: 'changed.txt', indexStatus: 'M', workingStatus: 'M', staged: true }
 const staged = { path: 'staged.txt', indexStatus: 'A', workingStatus: ' ', staged: true }
@@ -51,6 +54,7 @@ test('Timeline range discard includes staged files and additions, preserves sele
   clickRow(h, added.path, { shiftKey: true })
   await discardSelected(h).props.onClick()
   expect(h.confirmations[0].message).toContain('3 selected files')
+  expect(h.confirmations[0].message).toContain('all staged and unstaged edits')
   expect(h.confirmations[0].detail).toContain('deleted from disk')
   expect(h.unlocked).toEqual([])
   expect(discardSelected(h)).toBeTruthy()
@@ -62,6 +66,34 @@ test('Timeline range discard includes staged files and additions, preserves sele
     ['discard', 'repo', ['staged.txt', 'added.txt'], true],
   ])
   expect(h.unlocked).toEqual(files.map(file => file.path))
+  expect(discardSelected(h)).toBeNull()
+})
+
+test('staged selection context menu scopes stash and keeps the selection on failure', async () => {
+  const calls = []
+  let fail = true
+  const renamed = { ...staged, path: 'renamed.txt', indexStatus: 'R', originalPath: 'original.txt' }
+  const h = harness([changed, renamed, added], {
+    stashSave: async (...args) => {
+      calls.push(args)
+      if (fail) throw Error('edits overlap')
+    },
+  }, { timeline: true, stashMessage: 'Checkpoint' })
+  clickRow(h, changed.path)
+  clickRow(h, renamed.path, { ctrlKey: true })
+  const openMenu = () => find(h.render(), node => node.props?.file?.path === renamed.path && node.props?.onMultiContextMenu)
+    .props.onMultiContextMenu({ clientX: 10, clientY: 10 })
+  const stash = () => find(h.render(), node => node.props?.label === 'Stash selected changes…')
+  openMenu()
+  expect(find(h.render(), node => node.props?.label === 'Discard all edits in 2 files…')).toBeTruthy()
+  await stash().props.onClick()
+  expect(h.prompts[0].message).toContain('Unstaged edits will stay in the working tree.')
+  expect(calls[0]).toEqual(['repo', 'Checkpoint', [changed.path, renamed.path, renamed.originalPath], true])
+  expect(h.errors[0]).toContain('edits overlap')
+  expect(discardSelected(h)).toBeTruthy()
+  fail = false
+  openMenu()
+  await stash().props.onClick()
   expect(discardSelected(h)).toBeNull()
 })
 

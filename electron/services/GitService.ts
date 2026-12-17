@@ -2474,6 +2474,79 @@ ${lastError}` : '')
       })
   }
 
+  async stashSelectedStaged(repoPath: string, paths: string[], message?: string, phase?: (label: string) => void): Promise<void> {
+    if (!paths.length) throw new Error('Select files with staged changes first.')
+    const head = (await exec(['rev-parse', '--verify', 'HEAD'], repoPath)).stdout.trim()
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'lucid-staged-stash-'))
+    try {
+      phase?.('Checking selected staged changes')
+      const changes = await this.statusPaths(repoPath, paths)
+      const hasWorktreeChanges = new Set(changes.filter(file => file.workingStatus.trim()).map(file => file.path))
+      const indexEnv = { GIT_INDEX_FILE: path.join(dir, 'index') }
+      const withIndex = (args: string[]) => execWithStdin(args, repoPath, '', indexEnv)
+      await withIndex(['read-tree', head])
+      const patches: { file: string; paths: string[]; dirty: boolean }[] = []
+      const selected = [...new Set(paths)]
+      for (const dirty of [false, true]) {
+        await runInPathChunks(selected.filter(file => hasWorktreeChanges.has(file) === dirty), async chunk => {
+          const file = path.join(dir, `selected-${patches.length}.patch`)
+          const diff = ['--literal-pathspecs', 'diff', '--cached', '--no-renames', '--no-ext-diff', '--no-textconv']
+          await exec([...diff, '--binary', '--src-prefix=a/', '--dst-prefix=b/', `--output=${file}`, head, '--', ...chunk], repoPath)
+          if (!(await fs.promises.stat(file)).size) return
+          const stats = await exec(['apply', '--numstat', '-z', file], repoPath)
+          const changed = parseNumstat(stats.stdout).map(entry => entry.path)
+          if (changed.some(name => !chunk.includes(name))) throw new Error('Select individual staged files to stash.')
+          await withIndex(['apply', '--cached', '--whitespace=nowarn', file])
+          if (dirty) {
+            try {
+              await exec(['apply', '--reverse', '--check', '--whitespace=nowarn', file], repoPath)
+            } catch (error) {
+              throw new Error(`Git could not separate the staged and unstaged edits. No stash was created. ${String(error)}`)
+            }
+          }
+          patches.push({ file, paths: changed, dirty })
+        })
+      }
+      if (!patches.length) throw new Error('The selected files no longer have staged changes.')
+
+      // Native --staged can capture unrelated index entries even with a pathspec.
+      // Build the standard two-parent stash using only the selected index delta.
+      const tree = (await withIndex(['write-tree'])).stdout.trim()
+      const subject = message?.trim() || 'Selected staged changes'
+      const index = (await exec(['commit-tree', tree, '-p', head, '-m', 'Selected staged index'], repoPath)).stdout.trim()
+      const stash = (await exec(['commit-tree', tree, '-p', head, '-p', index, '-m', subject], repoPath)).stdout.trim()
+      for (const patch of patches) {
+        await exec(['--literal-pathspecs', 'diff', '--cached', '--quiet', tree, '--', ...patch.paths], repoPath)
+      }
+      const clean = patches.filter(patch => !patch.dirty).flatMap(patch => patch.paths)
+      if ((await this.statusPaths(repoPath, clean)).some(file => file.workingStatus.trim()) ||
+          (await exec(['rev-parse', '--verify', 'HEAD'], repoPath)).stdout.trim() !== head) {
+        throw new Error('The selected files or current commit changed while preparing the stash. Review the selection and try again.')
+      }
+      phase?.('Saving selected staged changes')
+      await exec(['stash', 'store', '-m', subject, stash], repoPath)
+      phase?.('Removing saved staged changes')
+      try {
+        if (clean.length) {
+          const auth = await this.authenticatedArgs(repoPath, [])
+          const input = clean.map(file => `:(literal)${file}\0`).join('')
+          await execWithStdin(
+            [...auth, 'restore', `--source=${head}`, '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
+            repoPath, input,
+          )
+        }
+        for (const patch of patches.filter(patch => patch.dirty)) {
+          await exec(['apply', '--reverse', '--whitespace=nowarn', patch.file], repoPath)
+          await exec(['apply', '--cached', '--reverse', '--whitespace=nowarn', patch.file], repoPath)
+        }
+      } catch (error) {
+        throw new Error(`Stash was saved as ${stash}, but cleanup failed. Review the stash before retrying. ${String(error)}`)
+      }
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
   async stashSave(repoPath: string, message?: string, paths?: string[], phase?: (label: string) => void): Promise<void> {
     // A failed stash can already have created its checkpoint. Never repeat that
     // operation blindly, including when Git reports only "could not write index".

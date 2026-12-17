@@ -124,8 +124,8 @@ const api = {
     ipcRenderer.invoke(CHANNELS.GIT_ADD_GITIGNORE, repoPath, pattern),
   stashList: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_STASH_LIST, repoPath),
-  stashSave: (repoPath: string, message?: string, paths?: string[]) =>
-    ipcRenderer.invoke(CHANNELS.GIT_STASH_SAVE, repoPath, message, paths),
+  stashSave: (repoPath: string, message?: string, paths?: string[], stagedOnly?: boolean) =>
+    ipcRenderer.invoke(CHANNELS.GIT_STASH_SAVE, repoPath, message, paths, stagedOnly),
   stashPop: (repoPath: string, ref: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_STASH_POP, repoPath, ref),
   stashApply: (repoPath: string, ref: string) =>

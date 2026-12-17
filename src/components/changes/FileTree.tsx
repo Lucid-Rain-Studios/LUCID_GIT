@@ -390,7 +390,10 @@ export function FileTree({
   const stageable = unstaged.filter(f => canStage(f.path))
   const multiStageable = multiUnstaged.filter(f => canStage(f.path))
   const multiStaged   = multiSelected.filter(f => f.staged)
-  const multiTrackedUnstagedPaths = multiUnstaged.filter(f => f.workingStatus !== '?').map(f => f.path)
+  const selectedFileCount = new Set(multiSelected.map(file => file.path)).size
+  const stashStagedOnly = multiStaged.length > 0
+  const stashFiles = stashStagedOnly ? multiStaged : multiSelected
+  const discardLabel = `Discard all edits in ${selectedFileCount} file${selectedFileCount === 1 ? '' : 's'}`
 
   const handleMultiBulkStage = async () => {
     setMultiCtx(null)
@@ -411,9 +414,9 @@ export function FileTree({
     if (busy || mergeBranch || multiSelected.length === 0) return
     const candidates = [...new Map(multiSelected.map(file => [file.path, file])).values()]
     const ok = await dialog.confirm({
-      title: `Discard ${candidates.length} files`,
-      message: `Discard changes to ${candidates.length} selected file${candidates.length !== 1 ? 's' : ''}?`,
-      detail: 'Only selected files are affected. Their staged and working-tree changes will be restored; selected added files will be deleted from disk. This cannot be undone.',
+      title: discardLabel,
+      message: `Remove all staged and unstaged edits in ${selectedFileCount} selected file${selectedFileCount === 1 ? '' : 's'}?`,
+      detail: 'Tracked files return to their last committed state. Selected new files are deleted from disk. Selected renames are undone. This cannot be undone.',
       confirmLabel: 'Discard', danger: true,
     })
     if (!ok) return
@@ -471,14 +474,25 @@ export function FileTree({
 
   const handleMultiBulkStash = async () => {
     setMultiCtx(null)
-    const stashablePaths = multiTrackedUnstagedPaths
-    if (stashablePaths.length === 0) return
-    const msg = await dialog.prompt({ title: 'Stash selected files', placeholder: 'Message (optional)' })
+    if (busy || mergeBranch || stashFiles.length === 0) return
+    const stashablePaths = [...new Set(stashFiles.flatMap(file =>
+      file.indexStatus === 'R' && file.originalPath ? [file.path, file.originalPath] : [file.path],
+    ))]
+    const count = new Set(stashFiles.map(file => file.path)).size
+    const fileCount = `${count} selected file${count === 1 ? '' : 's'}`
+    const msg = await dialog.prompt({
+      title: 'Stash selected changes',
+      message: stashStagedOnly
+        ? `Stash staged edits from ${fileCount}. Unstaged edits will stay in the working tree.`
+        : `Stash all local changes in ${fileCount}, including new files.`,
+      placeholder: 'Message (optional)',
+      confirmLabel: 'Stash changes',
+    })
     if (msg === null) return
-    await run(`Stashing ${stashablePaths.length} files…`, () =>
-      ipc.stashSave(repoPath, msg || undefined, stashablePaths)
+    const succeeded = await run(`Stashing changes in ${fileCount}…`, () =>
+      ipc.stashSave(repoPath, msg || undefined, stashablePaths, stashStagedOnly)
     )
-    setMultiPaths(new Set())
+    if (succeeded) setMultiPaths(new Set())
   }
 
   if (files.length === 0) {
@@ -745,17 +759,14 @@ export function FileTree({
             />
           )}
           {multiSelected.length > 0 && !busy && !mergeBranch && <BulkCtxSep />}
+          {stashFiles.length > 0 && !busy && !mergeBranch && (
+            <BulkCtxItem label="Stash selected changes…" onClick={handleMultiBulkStash} />
+          )}
           {multiSelected.length > 0 && !busy && !mergeBranch && (
             <BulkCtxItem
-              label={`Discard ${new Set(multiSelected.map(file => file.path)).size} files…`}
+              label={`${discardLabel}…`}
               onClick={handleMultiBulkDiscard}
               danger
-            />
-          )}
-          {multiTrackedUnstagedPaths.length > 0 && (
-            <BulkCtxItem
-              label={`Stash ${multiTrackedUnstagedPaths.length} file${multiTrackedUnstagedPaths.length !== 1 ? 's' : ''}…`}
-              onClick={handleMultiBulkStash}
             />
           )}
         </div>

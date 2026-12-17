@@ -696,8 +696,10 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     }
   }
 
-  handle(CHANNELS.GIT_STASH_SAVE, async (event, repoPath: string, message?: string, paths?: string[]) => {
-    return stashOperation(event, repoPath, 'save', phase => gitService.stashSave(repoPath, message, paths, phase))
+  handle(CHANNELS.GIT_STASH_SAVE, async (event, repoPath: string, message?: string, paths?: string[], stagedOnly?: boolean) => {
+    return stashOperation(event, repoPath, 'save', phase => stagedOnly
+      ? gitService.stashSelectedStaged(repoPath, paths ?? [], message, phase)
+      : gitService.stashSave(repoPath, message, paths, phase))
   })
 
   handle(CHANNELS.GIT_STASH_POP, async (event, repoPath: string, ref: string) => {
