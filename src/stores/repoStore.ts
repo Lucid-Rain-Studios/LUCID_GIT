@@ -10,7 +10,7 @@ let branchRequest = 0
 let unrealRequest = 0
 let workingTreeRefresh: { generation: number; promise: Promise<void> } | null = null
 let silentRefreshInFlight: { generation: number; promise: Promise<void> } | null = null
-let stashWatcherFollowup: { generation: number; promise: Promise<void> } | null = null
+let watcherFollowup: { generation: number; contentOnly: boolean; promise: Promise<void> } | null = null
 export const repoSessionVersion = () => repoGeneration
 
 // A refresh that finds nothing new must not hand consumers a new array: every
@@ -23,6 +23,16 @@ function keepStatus(prev: FileStatus[], next: FileStatus[]): FileStatus[] {
     if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || a.path !== b.path || a.indexStatus !== b.indexStatus || a.workingStatus !== b.workingStatus || a.originalPath !== b.originalPath) return next
   }
   return prev
+}
+
+function keepBranches(prev: BranchInfo[], next: BranchInfo[]): BranchInfo[] {
+  if (prev.length !== next.length) return next
+  return prev.every((a, i) => {
+    const b = next[i]
+    return a === b || (a.name === b.name && a.displayName === b.displayName && a.current === b.current &&
+      a.tipHash === b.tipHash && a.upstream === b.upstream && a.ahead === b.ahead && a.behind === b.behind &&
+      a.isRemote === b.isRemote && a.remoteName === b.remoteName && a.hasLocal === b.hasLocal)
+  }) ? prev : next
 }
 
 function loadRecentRepos(): string[] {
@@ -54,14 +64,14 @@ interface RepoState {
   historyTick: number  // bumped when commit history may have changed (fetch, pull, push, checkout, merges, commits)
   statusTick: number   // bumped on every silent status refresh, even when keepStatus returns the same array
   prTick: number       // bumped when PR list may have changed (create, merge, close)
-  bumpSyncTick: () => void
+  bumpSyncTick: (branchesRefreshed?: boolean) => void
   bumpHistoryTick: () => void
   bumpPrTick: () => void
 
   openRepo: (path: string) => Promise<void>
   refreshStatus: () => Promise<void>
   refreshWorkingTree: (expectedRepo: string) => Promise<void>
-  silentRefresh: () => Promise<void>
+  silentRefresh: (contentOnly?: boolean) => Promise<void>
   loadBranches: () => Promise<void>
   checkout: (branch: string) => Promise<void>
   clearRepo: () => void
@@ -167,14 +177,14 @@ export const useRepoStore = create<RepoState>((set, get) => ({
         // diagnosable in Bug Logs.
         if (!current()) return
         const [statusR, branchR, branchesR] = await Promise.allSettled([
-          window.lucidGit.status(repoPath),
+          window.lucidGit.status(repoPath, true),
           window.lucidGit.currentBranch(repoPath),
           window.lucidGit.branchList(repoPath),
         ])
         if (!current()) return
         if (statusR.status   === 'fulfilled') set(s => ({ fileStatus: keepStatus(s.fileStatus, statusR.value ?? []), statusTick: s.statusTick + 1 }))
         if (branchR.status   === 'fulfilled') set({ currentBranch: branchR.value ?? '' })
-        if (branchRequest === branchesRequest && branchesR.status === 'fulfilled') set({ branches: branchesR.value ?? [] })
+        if (branchRequest === branchesRequest && branchesR.status === 'fulfilled') set(s => ({ branches: keepBranches(s.branches, branchesR.value ?? []) }))
         set({ error: [statusR, branchR, branchesR].filter(r => r.status === 'rejected').map(r => String((r as PromiseRejectedResult).reason)).join('; ') || null })
       })
     } catch (error) {
@@ -193,7 +203,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     const current = () => generation === repoGeneration && get().repoPath === repoPath && request === statusRequest
     const promise = (async () => {
       try {
-        const files = await window.lucidGit.status(repoPath)
+        const files = await window.lucidGit.status(repoPath, true)
         if (!current()) return
         const projectFile = (file: FileStatus) => /\.uproject$/i.test(file.path) || /\.uproject$/i.test(file.originalPath ?? '')
         const projectChanged = get().fileStatus.some(projectFile) || files.some(projectFile)
@@ -211,52 +221,70 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     finally { if (workingTreeRefresh === refresh) workingTreeRefresh = null }
   },
 
-  silentRefresh: async () => {
-    const { repoPath, isLoading, isSilentRefreshing } = get()
-    // Collapse watcher bursts during a stash refresh into one follow-up. An
+  silentRefresh: async (contentOnly = false) => {
+    const { repoPath, isLoading } = get()
+    if (!repoPath) return
+    // Collapse watcher bursts during any status refresh into one follow-up. An
     // event can describe an external edit after the scan started, so never
     // discard it or satisfy it with that earlier scan.
-    if (workingTreeRefresh?.generation === repoGeneration) {
+    if (isLoading || workingTreeRefresh?.generation === repoGeneration || silentRefreshInFlight?.generation === repoGeneration) {
       const generation = repoGeneration
-      if (stashWatcherFollowup?.generation === generation) return stashWatcherFollowup.promise
+      if (watcherFollowup?.generation === generation) {
+        watcherFollowup.contentOnly &&= contentOnly
+        return watcherFollowup.promise
+      }
       const promise = (async () => {
         // A second stash can finish while an older watcher scan is draining.
         // Wait for the latest scans too, then refresh once for the whole burst.
         while (generation === repoGeneration) {
+          if (get().isLoading) {
+            await new Promise<void>(resolve => {
+              const stop = useRepoStore.subscribe(state => {
+                if (!state.isLoading || generation !== repoGeneration) { stop(); resolve() }
+              })
+            })
+            continue
+          }
           const working = workingTreeRefresh?.generation === generation ? workingTreeRefresh : null
           const silent = silentRefreshInFlight?.generation === generation ? silentRefreshInFlight : null
           if (!working && !silent) break
           if (working) await working.promise
           if (silent) await silent.promise
         }
-        if (generation === repoGeneration && get().repoPath === repoPath) await get().silentRefresh()
+        if (generation === repoGeneration && get().repoPath === repoPath) {
+          const onlyAssets = watcherFollowup?.contentOnly
+          watcherFollowup = null
+          await get().silentRefresh(onlyAssets)
+        }
       })()
-      const followup = { generation, promise }
-      stashWatcherFollowup = followup
+      const followup = { generation, promise, contentOnly }
+      watcherFollowup = followup
       try { await promise }
-      finally { if (stashWatcherFollowup === followup) stashWatcherFollowup = null }
+      finally { if (watcherFollowup === followup) watcherFollowup = null }
       return
     }
-    // Skip if an explicit refreshStatus is already in flight — it will win
-    if (!repoPath || isLoading || isSilentRefreshing) return
     const generation = repoGeneration
     const request = ++statusRequest
-    set({ isSilentRefreshing: true })
-    void get().refreshUnrealProject()
+    if (!contentOnly) {
+      set({ isSilentRefreshing: true })
+      void get().refreshUnrealProject()
+    }
     const promise = (async () => {
       try {
         const [statusR, branchR] = await Promise.allSettled([
-          window.lucidGit.status(repoPath),
-          window.lucidGit.currentBranch(repoPath),
+          window.lucidGit.status(repoPath, true),
+          contentOnly ? Promise.resolve(null) : window.lucidGit.currentBranch(repoPath),
         ])
         // Only write if no explicit refresh started while we were waiting
         if (repoGeneration === generation && get().repoPath === repoPath && statusRequest === request && !get().isLoading) {
-          if (statusR.status === 'fulfilled') set(s => ({ fileStatus: keepStatus(s.fileStatus, statusR.value ?? []), statusTick: s.statusTick + 1 }))
-          if (branchR.status === 'fulfilled') set({ currentBranch: branchR.value ?? '' })
-          set({ error: [statusR, branchR].filter(r => r.status === 'rejected').map(r => String((r as PromiseRejectedResult).reason)).join('; ') || null })
+          set(s => ({
+            ...(statusR.status === 'fulfilled' ? { fileStatus: keepStatus(s.fileStatus, statusR.value ?? []), statusTick: s.statusTick + 1 } : {}),
+            ...(!contentOnly && branchR.status === 'fulfilled' ? { currentBranch: branchR.value ?? '' } : {}),
+            error: [statusR, branchR].filter(r => r.status === 'rejected').map(r => String((r as PromiseRejectedResult).reason)).join('; ') || (contentOnly ? s.error : null),
+          }))
         }
       } catch { /* ignore */ }
-      finally { if (generation === repoGeneration && get().repoPath === repoPath) set({ isSilentRefreshing: false }) }
+      finally { if (!contentOnly && generation === repoGeneration && get().repoPath === repoPath) set({ isSilentRefreshing: false }) }
     })()
     const refresh = { generation, promise }
     silentRefreshInFlight = refresh
@@ -273,7 +301,9 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       if (generation === repoGeneration && request === branchRequest) set({ error: String(error) })
       return null
     })
-    if (generation === repoGeneration && repoPath === get().repoPath && request === branchRequest && branches) set({ branches })
+    if (generation === repoGeneration && repoPath === get().repoPath && request === branchRequest && branches) {
+      if (keepBranches(get().branches, branches) !== get().branches) set({ branches })
+    }
   },
 
   checkout: async (branch: string) => {
@@ -292,7 +322,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       // follow-up work, so a failure here must not surface as "Switching to X
       // failed" for a branch the user is now standing on.
       const [statusR, currentBranchR, branchesR] = await Promise.allSettled([
-        window.lucidGit.status(repoPath),
+        window.lucidGit.status(repoPath, true),
         window.lucidGit.currentBranch(repoPath),
         window.lucidGit.branchList(repoPath),
       ])
@@ -311,9 +341,9 @@ export const useRepoStore = create<RepoState>((set, get) => ({
   // Every sync-affecting operation funnels through here, and a fetch prunes
   // branches other people deleted. Reloading the list on the same signal keeps
   // each panel reading `branches` from showing branches that are already gone.
-  bumpSyncTick:    () => {
+  bumpSyncTick:    (branchesRefreshed = false) => {
     set(s => ({ syncTick: s.syncTick + 1, historyTick: s.historyTick + 1 }))
-    void get().loadBranches()
+    if (!branchesRefreshed) void get().loadBranches()
   },
   bumpHistoryTick: () => set(s => ({ historyTick: s.historyTick + 1 })),
   bumpPrTick:      () => set(s => ({ prTick: s.prTick + 1 })),

@@ -197,7 +197,7 @@ export function AppShell() {
     const repo = useRepoStore.getState()
     if (repo.repoPath !== closedRepo) return
     void repo.refreshStatus()
-    repo.bumpSyncTick()
+    repo.bumpSyncTick(true)
     void useLockStore.getState().loadLocks(closedRepo)
   }), [])
   const prTick = useRepoStore(s => s.prTick)
@@ -443,13 +443,18 @@ export function AppShell() {
     const timer = window.setTimeout(() => {
       ipc.watchStatusChanges(repoPath).catch(() => {})
     }, 1500)
-    const unsub = ipc.onStatusChanged(() => silentRefresh())
+    const unsub = ipc.onStatusChanged((kind, source) => {
+      const state = useRepoStore.getState()
+      if (state.repoPath !== repoPath || (source && source !== repoPath)) return
+      if (kind === 'remote' || kind === 'both') state.bumpSyncTick()
+      if (kind !== 'remote') void silentRefresh(kind === 'content')
+    })
     return () => {
       window.clearTimeout(timer)
       unsub()
       ipc.unwatchStatusChanges(repoPath).catch(() => {})
     }
-  }, [repoPath])
+  }, [repoPath, silentRefresh])
 
   // ── Refresh on window focus ────────────────────────────────────────────────
   // The watcher can miss changes made while the app was backgrounded (renames
@@ -498,7 +503,7 @@ export function AppShell() {
     showStatusToast(message)
     const repo = useRepoStore.getState()
     if (repo.repoPath !== taskRepo) return
-    repo.bumpSyncTick()
+    repo.bumpSyncTick(true)
     void repo.refreshStatus()
     void loadLocks(taskRepo)
   }

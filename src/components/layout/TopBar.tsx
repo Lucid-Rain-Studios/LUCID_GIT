@@ -115,7 +115,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
     // Fetch only updates refs. Pull/push/merge still refresh working-file state.
     await (workingTree ? refreshStatus() : loadBranches())
     if (useRepoStore.getState().repoPath !== repoPath) return
-    bumpSyncTick()
+    bumpSyncTick(true)
     onSynced?.(repoPath)
   }
 

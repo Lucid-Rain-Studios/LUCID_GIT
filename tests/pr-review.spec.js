@@ -59,7 +59,7 @@ async function reviewServer(background = false) {
       branchList:async()=>[],currentBranch:async()=>delayed?'main':'unrelated',
       getRemoteUrl:async()=>'https://github.com/org/repo.git',
       getSyncStatus:async()=>({behind:9,ahead:0,remoteName:'origin',remoteBranch:'main',hasUpstream:true}),
-      lfsStatus:async()=>({untracked:[]}),listLocks:async()=>[],gitBranchActivity:async()=>[],
+      lfsSummary:async()=>params.has('slowCoverage')?new Promise(resolve=>{window.finishCoverage=resolve}):({untracked:[]}),listLocks:async()=>[],gitBranchActivity:async()=>[],
       githubListPRs:async()=>{
         if(failPRList){failPRList=false;throw Error('503 unavailable')}
         return [
@@ -364,5 +364,16 @@ test('closing a PR requires confirmation, supports cancellation, and leaves the 
     await expect(row).toHaveCount(0)
     await expect(resolveButton(page, 'Move FMOD events')).toBeEnabled()
     expect(await writes()).toEqual([['closePR', { owner: 'org', repo: 'repo', prNumber: 20 }]])
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('Overview finishes refreshing while LFS coverage is pending', async ({ page }) => {
+  const { server, url } = await reviewServer(true)
+  try {
+    await page.goto(url + '?delayed&slowCoverage')
+    await expect(page.getByText('LFS —', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Refresh$/ }).first()).toBeEnabled()
+    await page.evaluate(() => window.finishCoverage({ inUse: true, untracked: ['*.umap'] }))
+    await expect(page.getByText('1 binary file type outside LFS', { exact: true })).toBeVisible()
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
 })

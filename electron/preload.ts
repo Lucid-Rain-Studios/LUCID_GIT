@@ -73,8 +73,8 @@ const api = {
     ipcRenderer.invoke(CHANNELS.GIT_REPO_ROOT, repoPath),
   clone: (args: { url: string; dir: string; depth?: number }) =>
     ipcRenderer.invoke(CHANNELS.GIT_CLONE, args),
-  status: (repoPath: string) =>
-    ipcRenderer.invoke(CHANNELS.GIT_STATUS, repoPath),
+  status: (repoPath: string, panel?: boolean) =>
+    ipcRenderer.invoke(CHANNELS.GIT_STATUS, repoPath, panel),
   currentBranch: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_CURRENT_BRANCH, repoPath),
   stage: (repoPath: string, paths: string[]) =>
@@ -196,6 +196,8 @@ const api = {
     ipcRenderer.invoke(CHANNELS.UNLOCK_FOLDER_MINE, repoPath, folderPath),
 
   // ── LFS ───────────────────────────────────────────────────────────────────
+  lfsSummary: (repoPath: string, detectionOnly?: boolean) =>
+    ipcRenderer.invoke(CHANNELS.LFS_SUMMARY, repoPath, detectionOnly),
   lfsStatus: (repoPath: string, force?: boolean) =>
     ipcRenderer.invoke(CHANNELS.LFS_STATUS, repoPath, force),
   lfsRestore: (repoPath: string, download?: boolean) =>
@@ -515,8 +517,8 @@ const api = {
     ipcRenderer.on(CHANNELS.EVT_UPDATE_ERROR, handler)
     return () => ipcRenderer.removeListener(CHANNELS.EVT_UPDATE_ERROR, handler)
   },
-  onStatusChanged: (cb: () => void) => {
-    const handler = () => cb()
+  onStatusChanged: (cb: (kind?: 'content' | 'remote' | 'full' | 'both', repo?: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, kind: Parameters<typeof cb>[0], repo: string) => cb(kind, repo)
     ipcRenderer.on(CHANNELS.EVT_STATUS_CHANGED, handler)
     return () => ipcRenderer.removeListener(CHANNELS.EVT_STATUS_CHANGED, handler)
   },

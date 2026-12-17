@@ -180,3 +180,17 @@ test('Clear with nothing logged writes no backup', async () => {
   expect(fs.readdirSync(dir).filter(name => name.includes('.cleared-'))).toHaveLength(1)
   logService.endSession()
 })
+
+test('superseding a search cancels only its own Git reads', async () => {
+  const f = registry(), controller = new AbortController()
+  const run = args => f.api.execSafe(args, 'C:/repo')
+  const scoped = fn => f.api.withGitReadSignal(controller.signal, fn)
+  const reads = scoped(() => Promise.all([run(['log']), run(['ls-files'])]))
+  const other = run(['log']), write = run(['merge', 'main'])
+  controller.abort()
+  f.complete.forEach(done => done())
+  await Promise.all([reads, other, write])
+  expect(f.api.gitActivitySnapshot('C:/repo').recent.map(r => r.cancelled || '')).toEqual(['superseded search', 'superseded search', '', ''])
+  await expect(scoped(() => run(['log']))).rejects.toThrow()
+  expect(f.children).toHaveLength(4)
+})

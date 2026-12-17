@@ -75,11 +75,19 @@ export function CommandPalette({
   // Debounced global search across commits / branches / files.
   useEffect(() => {
     if (!open || !repoPath || query.trim().length < 2) { setResults(null); return }
+    setResults(null)
+    let pending = false
     let cancelled = false
     const t = window.setTimeout(() => {
+      pending = true
       ipc.searchRepo(repoPath, query.trim()).then(r => { if (!cancelled) setResults(r) }).catch(() => {})
+        .finally(() => { pending = false })
     }, 150)
-    return () => { cancelled = true; window.clearTimeout(t) }
+    return () => {
+      cancelled = true
+      window.clearTimeout(t)
+      if (pending) void ipc.searchRepo(repoPath, '').catch(() => {})
+    }
   }, [open, repoPath, query])
 
   const revealFile = (file: string) => {
@@ -95,7 +103,6 @@ export function CommandPalette({
     try {
       await ipc.fetch(repoPath)
       markFetchPerformed(repoPath)
-      await refreshStatus()
       bumpSyncTick()
     } finally { setSyncing(false) }
   }
@@ -104,14 +111,14 @@ export function CommandPalette({
     if (!repoPath) return
     const topBarHandlers = getTopBarSyncHandlers()
     if (getTopBarSyncSnapshot().repoPath === repoPath && topBarHandlers) return void topBarHandlers.pull()
-    try { await ipc.pull(repoPath); markFetchPerformed(repoPath); await refreshStatus(); bumpSyncTick() } catch {}
+    try { await ipc.pull(repoPath); markFetchPerformed(repoPath); await refreshStatus(); bumpSyncTick(true) } catch {}
   }
 
   const doPush = async () => {
     if (!repoPath) return
     const topBarHandlers = getTopBarSyncHandlers()
     if (getTopBarSyncSnapshot().repoPath === repoPath && topBarHandlers) return void topBarHandlers.push()
-    try { await ipc.push(repoPath); await refreshStatus(); bumpSyncTick() } catch {}
+    try { await ipc.push(repoPath); await refreshStatus(); bumpSyncTick(true) } catch {}
   }
 
   const commands: PaletteCommand[] = [

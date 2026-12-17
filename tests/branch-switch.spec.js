@@ -80,6 +80,7 @@ test('branch creation holds the write slot until checkout finishes, then discard
     '../util/dugite-exec': { withGitTimeout: fn => fn(), preemptRepoReads() {} },
     '../services/LogService': { logService: { error() {} } },
     '../services/GitService': { gitService: {
+      invalidateStatusCache() {},
       createBranch: async (_repo, _name, _from, progress) => {
         order.push('checkout'); progress({ id: 'checkout', status: 'running' })
         await blocked; order.push('checkout-done')
@@ -111,7 +112,7 @@ test('failed branch creation reports error progress and releases the write slot'
     electron: { ipcMain: { handle: (name, fn) => handlers.set(name, fn) } },
     './channels': { CHANNELS }, '../util/repo-gate': gate,
     '../services/LogService': { logService: { error() {} } },
-    '../services/GitService': { gitService: { createBranch: async () => { throw Error('checkout failed') } } },
+    '../services/GitService': { gitService: { invalidateStatusCache() {}, createBranch: async () => { throw Error('checkout failed') } } },
   })
   api.exports.registerHandlers()
   const event = { sender: { isDestroyed: () => false, send: (...args) => events.push(args) } }

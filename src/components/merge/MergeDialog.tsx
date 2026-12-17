@@ -215,7 +215,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       const message = `Merging ${targetBranch}…`
       await startTask(message)
       await runStep(message, () => ipc.merge(repoPath, targetBranch))
-      if (!standalone) { await refreshStatus(); bumpSyncTick() }
+      if (!standalone) { await refreshStatus(); bumpSyncTick(true) }
       await finishTask('Merge complete', true)
       onMerged()
       onClose()
@@ -268,7 +268,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       }
       await runStep(isRealMerge ? 'Finalizing merge...' : 'Applying choices...',
         () => ipc.mergeContinue(repoPath, displayMergeBranch))
-      if (!standalone) { await refreshStatus(); bumpSyncTick() }
+      if (!standalone) { await refreshStatus(); bumpSyncTick(true) }
       await finishTask(isRealMerge ? 'Merge complete' : 'Choices applied', isRealMerge)
       onMerged()
       onClose()
@@ -287,7 +287,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       setError(null)
       await startTask('Aborting merge…')
       await runStep('Aborting merge…', () => ipc.mergeAbort(repoPath))
-      if (!standalone) { await refreshStatus(); bumpSyncTick() }
+      if (!standalone) { await refreshStatus(); bumpSyncTick(true) }
       await finishTask('Merge aborted')
       onClose()
     } catch (e) {
@@ -306,7 +306,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       setError(null)
       await startTask('Aborting merge and retrying update…')
       await runStep('Aborting merge and retrying update…', () => ipc.mergeAbortRetryUpdate(repoPath))
-      if (!standalone) { await refreshStatus(); bumpSyncTick() }
+      if (!standalone) { await refreshStatus(); bumpSyncTick(true) }
       await finishTask('Update complete', true)
       onMerged()
       onClose()

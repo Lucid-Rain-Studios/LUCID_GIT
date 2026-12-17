@@ -1,4 +1,4 @@
-import { watch as fsWatch, realpathSync } from 'node:fs'
+import { watch as fsWatch, realpathSync, promises as io } from 'node:fs'
 import path from 'node:path'
 import chokidar from 'chokidar'
 import { exec } from '../util/dugite-exec'
@@ -12,32 +12,74 @@ const IGNORED_SEGMENTS = /(?:^|\/)(?:node_modules|\.vs|Binaries|Intermediate|Der
 // index and working-file changes; the stash panels reload their own lists.
 const metadataRelevant = (file: string) => /^(HEAD|index|MERGE_HEAD|ORIG_HEAD|CHERRY_PICK_HEAD|REBASE_HEAD|packed-refs|config)$/.test(file) || (file.startsWith('refs/') && file !== 'refs/stash' && !file.endsWith('.lock'))
 
+export type WatchChange = 'remote' | 'content' | 'full' | 'both'
+interface Session {
+  revision: number
+  covered: number
+  snapshot?: () => Promise<ReadonlySet<string> | undefined>
+}
+
+async function indexIdentity(file: string) {
+  const stat = io ? await io.stat(file, { bigint: true }).catch(() => null) : null
+  return stat?.ino ? [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join('/') : undefined
+}
+
 class WatcherService {
   private disposers = new Map<string, () => void>()
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
-  private sessions = new Map<string, object>()
+  private sessions = new Map<string, Session>()
 
-  async watch(repoPath: string, onChange: () => void, isWriting = () => false): Promise<void> {
+  /** Search hints only. Never use a watcher snapshot for a mutation. */
+  async searchPaths(repoPath: string) {
+    return this.sessions.get(repoPath)?.snapshot?.()
+  }
+
+  // Only a successful Changes-panel read can cover already pending asset
+  // notifications. A later edit, even of the same file, has a newer revision.
+  beginPanelRead(repoPath: string) {
+    const session = this.sessions.get(repoPath)
+    if (!session) return
+    const revision = session.revision
+    return () => { session.covered = Math.max(session.covered, revision) }
+  }
+
+  async watch(repoPath: string, onChange: (change: WatchChange) => void, isWriting = () => false,
+    readIndex: (read: () => Promise<boolean>) => Promise<boolean> = read => read()): Promise<void> {
     this.unwatch(repoPath)
-    const session = {}
+    const session: Session = { revision: 0, covered: 0 }
     this.sessions.set(repoPath, session)
     const current = () => this.sessions.get(repoPath) === session
     let tracked = new Set<string>(), indexSnapshot: string | undefined
     let loadingTracked: Promise<boolean> | null = null
-    const refreshTracked = (): Promise<boolean> => {
+    let inventoryIndex: string | undefined
+    let verifiedIndex: string | undefined
+    const actorDirectories = new Set<string>()
+    const refreshTracked = (verify = false): Promise<boolean> => {
       if (loadingTracked) return loadingTracked
-      loadingTracked = (async () => {
+      loadingTracked = readIndex(async () => {
+        if (!current()) return false
+        // Duplicate native notifications for one atomic index replacement can
+        // arrive in separate debounce windows. Never skip an uncertain read.
+        const identity = await indexIdentity(path.join(verify ? gitDir : path.join(repoPath, '.git'), 'index'))
+        if (verify && identity && identity === verifiedIndex) return false
+        inventoryIndex = verifiedIndex = undefined
         // Include object IDs, modes, stages and assume-unchanged/skip-worktree
         // flags, but exclude stat-cache fields that status routinely rewrites.
         const { stdout } = await exec(['ls-files', '--stage', '-v', '-z'], repoPath)
         if (!current()) return false
+        inventoryIndex = identity
+        verifiedIndex = verify ? identity : undefined
         const changed = indexSnapshot !== undefined && indexSnapshot !== stdout
         if (indexSnapshot !== stdout) {
           indexSnapshot = stdout
           tracked = new Set(stdout.split('\0').filter(Boolean).map(entry => entry.slice(entry.indexOf('\t') + 1)))
+          actorDirectories.clear()
+          for (const file of tracked) {
+            if (file.includes('/__ExternalActors__/')) actorDirectories.add(file.slice(0, file.lastIndexOf('/')))
+          }
         }
         return changed
-      })().finally(() => { loadingTracked = null })
+      }).finally(() => { loadingTracked = null })
       return loadingTracked
     }
     const [gitDirResult, commonResult] = await Promise.all([
@@ -45,6 +87,12 @@ class WatcherService {
     ])
     if (!current()) return
     const gitDir = path.resolve(repoPath, gitDirResult.stdout.trim())
+    session.snapshot = async () => {
+      const expected = inventoryIndex
+      if (!expected || loadingTracked) return
+      const actual = await indexIdentity(path.join(gitDir, 'index'))
+      if (current() && !loadingTracked && expected === actual && expected === inventoryIndex) return tracked
+    }
     const commonDir = path.resolve(repoPath, commonResult.stdout.trim())
     // Git canonicalizes casing and directory aliases (junctions/short paths).
     let localGitDir = path.relative(gitDir, path.join(repoPath, '.git')) === ''
@@ -69,6 +117,7 @@ class WatcherService {
     // led to a refresh and how many events one refresh stood in for.
     let firstFile = '', pendingEvents = 0
     let rebuildTracked = false
+    let batch: WatchChange = 'full', directoryOnly = false, started = 0
     const deliver = () => {
       this.timers.delete(repoPath)
       if (!current()) return
@@ -80,18 +129,35 @@ class WatcherService {
         rebuildTracked = false
         void refreshTracked().then(refreshDirectories).catch(error => logService.warn('watcher.tracked', String(error)))
       }
-      noteWatcherFire(repoPath, firstFile, pendingEvents)
+      const covered = batch === 'content' && session.covered === session.revision
+      if (!covered && batch !== 'remote') noteWatcherFire(repoPath, firstFile, pendingEvents)
       firstFile = ''
       pendingEvents = 0
-      onChange()
+      if (!covered) onChange(batch)
     }
-    const fire = (refreshIndex = false, file = '') => {
+    const fire = (refreshIndex = false, file = '', directory = false) => {
       if (!current()) return
+      const normalized = file.replace(/\\/g, '/')
+      const kind: WatchChange = normalized.startsWith('[git dir] refs/remotes/') || normalized === '[git dir] refs/remotes'
+        ? 'remote' : directory || /\.(uasset|umap)$/i.test(normalized) ? 'content' : 'full'
+      session.revision++
       rebuildTracked ||= refreshIndex
-      if (pendingEvents++ === 0) firstFile = file
+      if (pendingEvents++ === 0) {
+        firstFile = file
+        batch = kind
+        directoryOnly = directory
+        started = Date.now()
+      } else {
+        if (kind !== batch) batch = kind === 'remote' || batch === 'remote' || batch === 'both' ? 'both' : 'full'
+        directoryOnly &&= directory
+      }
       const previous = this.timers.get(repoPath)
       if (previous) clearTimeout(previous)
-      this.timers.set(repoPath, setTimeout(deliver, performanceService.get().watcherDelayMs))
+      const delay = performanceService.get().watcherDelayMs
+      // Fold directory mtime noise into a bounded trailing refresh. A real
+      // filename, rename or unknown event immediately restores normal latency.
+      const wait = directoryOnly ? Math.min(Math.max(1200, delay), Math.max(0, started + Math.max(2000, delay) - Date.now())) : delay
+      this.timers.set(repoPath, setTimeout(deliver, wait))
     }
     let indexTimer: ReturnType<typeof setTimeout> | undefined
     const verifyIndex = () => {
@@ -104,7 +170,7 @@ class WatcherService {
         // A later index event must get a new snapshot, not join a read that
         // may already have observed the previous index.
         if (loadingTracked) { void loadingTracked.then(verifyIndex, verifyIndex); return }
-        void refreshTracked().then(changed => {
+        void refreshTracked(true).then(changed => {
           if (changed) { refreshDirectories(); fire(false, '[index content]') }
         }).catch(error => {
           logService.warn('watcher.index', String(error))
@@ -126,7 +192,10 @@ class WatcherService {
             // A rename of .git itself may mean metadata was replaced or removed.
             if (!metadata && filename === '.git' && _event === 'rename') { fire(true, '.git'); return }
             if (metadata && filename === 'index') { verifyIndex(); return }
-            if (filename === null || accepts(String(filename))) fire(filename === null || /(?:^|[\\/])index$/.test(String(filename)), label(filename === null ? '' : String(filename)))
+            if (filename === null || accepts(String(filename))) {
+              const name = filename === null ? '' : String(filename)
+              fire(filename === null, label(name), !metadata && _event === 'change' && actorDirectories.has(name.replace(/\\/g, '/')))
+            }
           })
           watcher.on('error', onError)
           disposers.push(() => watcher.close())
@@ -148,7 +217,7 @@ class WatcherService {
           return IGNORED_SEGMENTS.test(file) && !tracked.has(file) && !trackedDirectories?.has(file)
         },
       })
-      watcher.on('all', (_event, absolute) => { const file = path.relative(root, absolute); if (metadata && file === 'index') { verifyIndex(); return }; if (accepts(file)) fire(/(?:^|[\\/])index$/.test(file), label(file)) }).on('error', onError)
+      watcher.on('all', (_event, absolute) => { const file = path.relative(root, absolute); if (metadata && file === 'index') { verifyIndex(); return }; if (accepts(file)) fire(false, label(file)) }).on('error', onError)
       disposers.push(() => { void watcher.close() })
     }
     addWatcher(repoPath, false)

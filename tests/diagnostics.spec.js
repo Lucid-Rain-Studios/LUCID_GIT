@@ -143,7 +143,7 @@ function handlerHarness(mocks = {}, logger = null) {
     path: require('path'),
     electron: { ipcMain: { handle: (name, fn) => handlers.set(name, fn) } },
     './channels': { CHANNELS },
-    '../util/repo-gate': { withRepoSlot: (repo, mode, fn, _preempt, label) => { slots.push([repo, mode, label]); return fn() } },
+    '../util/repo-gate': { ...require(path.join(DIST, 'util/repo-gate')), withRepoSlot: (repo, mode, fn, _preempt, label) => { slots.push([repo, mode, label]); return fn() } },
     '../util/dugite-exec': { withGitTimeout: fn => fn(), preemptRepoReads() {} },
     '../util/diagnostics': { logFailureContext: (...args) => contexts.push(args) },
     '../services/LogService': { logService: logger ?? {
@@ -151,7 +151,7 @@ function handlerHarness(mocks = {}, logger = null) {
       warn: (source, message) => logs.push({ level: 'warn', source, message }),
       error: (source, message) => logs.push({ level: 'error', source, message }),
     } },
-    '../services/GitService': { gitService: { status: async () => [], resetTo: async () => {}, push: async () => { throw new Error('remote rejected\nsecond line') }, ...mocks } },
+    '../services/GitService': { gitService: { invalidateStatusCache() {}, status: async () => [], resetTo: async () => {}, push: async () => { throw new Error('remote rejected\nsecond line') }, ...mocks } },
   })
   api.exports.registerHandlers()
   return { handlers, slots, logs, contexts, CHANNELS, event: { sender: { isDestroyed: () => false, send() {} } } }

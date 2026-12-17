@@ -6,12 +6,14 @@ import path from 'path'
 import { performance } from 'node:perf_hooks'
 import { exec, execSafe, execWithProgress, execWithStdin, gitAuthArgs, withGitTimeout, gitOpActivity, waitForGitOpsToDrain, ProgressCallback } from '../util/dugite-exec'
 import { nulPaths, parseNameStatus, parseNumstat } from '../util/git-paths'
-import { withRepoSlot } from '../util/repo-gate'
+import { pendingRefreshBarrier, withRepoSlot } from '../util/repo-gate'
 import { beginStatusScan } from '../util/status-telemetry'
 import { assertSafeMergeCommit, clearMergeGuardAfterAbort, guardedMergeCommit, guardedMergeOperation, isMergeWriteFailure, logLeftoverBlockedMerge, mergeBlockedOperation, mergeBlockingReason } from '../util/merge-safety'
 import { authService } from './AuthService'
 import { lockService } from './LockService'
 import { prepareUnlockPermissions } from '../util/unlock-permissions'
+import { runPull } from '../util/pull'
+import { canScopeCheckout, reconcile as reconcilePermissions, switchWithPermissions } from '../util/checkout-permissions'
 import { logService } from './LogService'
 import { logFailureContext } from '../util/diagnostics'
 import { parseGitLog, GIT_LOG_FORMAT } from '../util/git-log-parse'
@@ -422,8 +424,23 @@ class GitService {
     return message.includes('active `post-checkout` hook found during `git clone`')
   }
 
-  /** git status --porcelain=v1 */
-  async status(repoPath: string, source = 'ipc'): Promise<FileStatus[]> {
+  private lastUntrackedRepo?: string
+  private panelScans = new Map<string, Promise<FileStatus[]>>()
+
+  /** A monitor may follow a fresh scan. Never let a safety check consume a
+   * monitor result or await a read queued behind its own write slot. */
+  status(repoPath: string, source = 'ipc'): Promise<FileStatus[]> {
+    const scan = this.scanStatus(repoPath, source)
+    if (source === 'ipc' || source === 'merge-overlap') {
+      const key = path.resolve(repoPath).toLowerCase()
+      this.panelScans.set(key, scan)
+      const clear = () => { if (this.panelScans.get(key) === scan) this.panelScans.delete(key) }
+      scan.then(clear, clear)
+    }
+    return scan
+  }
+
+  private async scanStatus(repoPath: string, source: string): Promise<FileStatus[]> {
     // No `--no-optional-locks` here, deliberately. It stops git writing back
     // the index it just refreshed, so after a merge changes every file's stat
     // data each status re-hashes all of them through the LFS clean filter and
@@ -451,6 +468,8 @@ class GitService {
       })
       if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode})`)
       const files = parseStatus(stdout)
+      // A positive hint can avoid a probe. Never use a cached negative to omit files.
+      this.lastUntrackedRepo = files.some(f => f.indexStatus === '?') ? repoPath : undefined
       scan.finish(files)
       return files
     } catch (error) {
@@ -498,13 +517,17 @@ class GitService {
    */
   async cachedStatus(repoPath: string): Promise<FileStatus[]> {
     const key = path.resolve(repoPath).toLowerCase()
+    const barrier = pendingRefreshBarrier(repoPath, true)
+    if (barrier) await barrier
     const generation = this._statusGeneration.get(key) ?? 0
     const cached = this._statusCache.get(key)
-    if (cached && Date.now() - cached.ts < GitService.STATUS_TTL) return cached.value.slice()
+    if (!barrier && cached && Date.now() - cached.ts < GitService.STATUS_TTL) return cached.value.slice()
     const pending = this._statusInFlight.get(key)
     if (pending && pending.generation === generation) return (await pending.request).slice()
 
-    const request = this.status(repoPath, 'monitor').then(value => {
+    // Give a foreground scan dispatched in the same turn priority. The gate
+    // still controls execution if no foreground scan can be shared.
+    const request = Promise.resolve().then(() => this.panelScans.get(key) ?? this.status(repoPath, 'monitor')).then(value => {
       // A write finished while this scan ran, so its answer may predate that write.
       if ((this._statusGeneration.get(key) ?? 0) === generation) this._statusCache.set(key, { ts: Date.now(), value })
       return value
@@ -518,6 +541,7 @@ class GitService {
   /** Forget cached status after anything that can change the working tree or index. */
   invalidateStatusCache(repoPath: string): void {
     const key = path.resolve(repoPath).toLowerCase()
+    this.panelScans.delete(key)
     this._syncInFlight.delete(key)
     this._statusCache.delete(key)
     this._statusGeneration.set(key, (this._statusGeneration.get(key) ?? 0) + 1)
@@ -1100,7 +1124,7 @@ class GitService {
 
   /** Pull current branch. Streams progress. */
   async pull(repoPath: string, onProgress?: ProgressCallback): Promise<void> {
-    return guardedMergeOperation(repoPath, 'pull', async () => {
+    return guardedMergeOperation(repoPath, 'pull', async before => {
       onProgress?.({ id: 'pull-auth', label: 'Preparing credentials', status: 'running', progress: 6 })
       const token = await authService.getCurrentToken()
       const reconcile = await this.pullReconcileArgs(repoPath)
@@ -1108,13 +1132,13 @@ class GitService {
         const remoteUrl = await this.getRemoteUrl(repoPath)
         onProgress?.({ id: 'pull-connect', label: 'Connecting to remote', status: 'running', progress: 12 })
         await this.withRemote(repoPath, () => this.withStalePackRetry(repoPath,
-          () => execWithProgress([...gitAuthArgs(token, remoteUrl), 'pull', ...reconcile, '--progress'], repoPath, onProgress),
+          () => runPull(repoPath, before, gitAuthArgs(token, remoteUrl), reconcile, onProgress),
           onProgress,
         ))
       } catch (error) {
         if (!await this.recoverForRetry(repoPath, error)) throw error
         const remoteUrl = await this.getRemoteUrl(repoPath)
-        await this.withRemote(repoPath, () => execWithProgress([...gitAuthArgs(token, remoteUrl), 'pull', ...reconcile, '--progress'], repoPath, onProgress))
+        await this.withRemote(repoPath, () => runPull(repoPath, before, gitAuthArgs(token, remoteUrl), reconcile, onProgress))
       }
       onProgress?.({ id: 'pull-verifying', label: 'Checking pull result', status: 'running' })
     })
@@ -1438,13 +1462,13 @@ class GitService {
       ? ['checkout', '-b', name, from]
       : ['checkout', '-b', name]
     onProgress?.({ id: 'branch-checkout', label: `Switching to ${name}`, status: 'running' })
-    await this.runWithLfsRecovery(repoPath, await this.authenticatedArgs(repoPath, [...args, '--progress']), {
+    await switchWithPermissions(repoPath, from || 'HEAD', async options => this.runWithLfsRecovery(repoPath, await this.authenticatedArgs(repoPath, [...options, ...args, '--progress']), {
       alreadyDone: async () => (await this.currentBranch(repoPath)) === name,
       retryArgs: async () => {
         const exists = (await this.refNames(repoPath, 'refs/heads/')).includes(name)
         return this.authenticatedArgs(repoPath, exists ? ['checkout', name, '--progress'] : [...args, '--progress'])
       },
-    }, onProgress)
+    }, onProgress), onProgress)
     this.invalidateLfsCache(repoPath)
     onProgress?.({ id: 'branch-checkout', label: `Switched to ${name}`, status: 'done' })
   }
@@ -1997,7 +2021,7 @@ class GitService {
    * Global search for the command palette across commit messages/hashes,
    * branch names, and tracked file paths. Cheap, capped result sets.
    */
-  async searchRepo(repoPath: string, query: string): Promise<RepoSearchResult> {
+  async searchRepo(repoPath: string, query: string, tracked?: ReadonlySet<string>): Promise<RepoSearchResult> {
     const q = query.trim()
     const empty: RepoSearchResult = { commits: [], branches: [], files: [] }
     if (q.length < 2) return empty
@@ -2006,7 +2030,7 @@ class GitService {
     const [commitsRes, branches, filesRes] = await Promise.all([
       execSafe(['log', '--all', '-i', `--grep=${q}`, `--format=%H${SEP}%an${SEP}%s`, '-n', '8'], repoPath),
       this.branchList(repoPath).catch(() => []),
-      execSafe(['ls-files', '-z'], repoPath),
+      tracked ? null : execSafe(['ls-files', '-z'], repoPath),
     ])
 
     const commits = commitsRes.exitCode === 0 && commitsRes.stdout.trim()
@@ -2030,9 +2054,11 @@ class GitService {
       branches.map(b => b.displayName || b.name).filter(name => name && name.toLowerCase().includes(ql)),
     )).slice(0, 8)
 
-    const files = filesRes.exitCode === 0 && filesRes.stdout.trim()
-      ? nulPaths(filesRes.stdout).filter(p => p.toLowerCase().includes(ql)).slice(0, 12)
-      : []
+    const files: string[] = []
+    for (const file of tracked ?? (filesRes?.exitCode === 0 ? nulPaths(filesRes.stdout) : [])) {
+      if (file.toLowerCase().includes(ql)) files.push(file)
+      if (files.length === 12) break
+    }
 
     return { commits, branches: branchNames, files }
   }
@@ -2448,7 +2474,7 @@ ${lastError}` : '')
       })
   }
 
-  async stashSave(repoPath: string, message?: string, paths?: string[]): Promise<void> {
+  async stashSave(repoPath: string, message?: string, paths?: string[], phase?: (label: string) => void): Promise<void> {
     // A failed stash can already have created its checkpoint. Never repeat that
     // operation blindly, including when Git reports only "could not write index".
     const stashRef = async () => {
@@ -2456,6 +2482,7 @@ ${lastError}` : '')
       if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(result.stderr || 'Unable to inspect the stash checkpoint.')
       return result.stdout.trim()
     }
+    phase?.('Checking stash checkpoint')
     const previous = await stashRef()
     const save = async (run: () => Promise<unknown>) => {
       try { await run() }
@@ -2471,16 +2498,23 @@ ${lastError}` : '')
         if (!explicitLock && !await this.getIndexLockInfo(repoPath)) throw error
         if (!await this.clearStaleIndexLock(repoPath)) throw error
         if (await stashRef() !== previous) throw new Error('The stash changed during lock recovery. Review the latest stash before retrying.')
+        phase?.('Retrying after index recovery')
         await run() // One bounded retry; a second failure is returned unchanged.
       }
     }
-    const args = ['stash', 'push', '--include-untracked']
+    const args = ['stash', 'push']
     if (message?.trim()) args.push('-m', message.trim())
     if (paths?.length) {
       args.push('--pathspec-from-file=-', '--pathspec-file-nul')
       const input = paths.map(p => ':(literal)' + p).join('\0') + '\0'
       const selected = new Set(paths)
-      const untracked = (await this.statusPaths(repoPath, paths)).filter(file => selected.has(file.path) && file.indexStatus === '?').map(file => file.path)
+      phase?.('Checking selected files')
+      const changes = await this.statusPaths(repoPath, paths)
+      const untracked = changes.filter(file => selected.has(file.path) && file.indexStatus === '?').map(file => file.path)
+      // Keep directory selections and ambiguous cases on the native path.
+      const tracked = new Set(changes.filter(f => f.indexStatus !== '?').map(f => f.path))
+      if (changes.some(f => f.indexStatus === '?') || paths.some(p => !tracked.has(p))) args.push('--include-untracked')
+      phase?.('Saving selected changes')
       try {
         await save(() => execWithStdin(args, repoPath, input))
       } catch (error) {
@@ -2490,11 +2524,21 @@ ${lastError}` : '')
         if (!/cannot spawn git: Filename too long/i.test(String(error))) throw error
         const saved = (await exec(['rev-parse', '--verify', 'refs/stash'], repoPath)).stdout.trim()
         if (saved === previous) throw error
+        phase?.('Restoring saved paths')
         const tracked = paths.filter(p => !untracked.includes(p))
-        if (tracked.length) await execWithStdin(
-          [...await this.authenticatedArgs(repoPath, []), 'restore', '--source=HEAD', '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          repoPath, tracked.map(p => ':(literal)' + p).join('\0') + '\0',
-        )
+        if (tracked.length) {
+          const scoped = await canScopeCheckout(repoPath).catch(() => false) && await this.canScopeDiscardPermissions(repoPath, tracked)
+          const auth = await this.authenticatedArgs(repoPath, [])
+          const options = scoped ? ['-c', 'lfs.setlockablereadonly=false'] : []
+          try {
+            await execWithStdin(
+              [...auth, ...options, 'restore', '--source=HEAD', '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'],
+              repoPath, tracked.map(p => ':(literal)' + p).join('\0') + '\0',
+            )
+          } finally {
+            if (scoped) await reconcilePermissions(repoPath, tracked)
+          }
+        }
         for (const file of untracked) {
           const savedBlob = (await exec(['rev-parse', `${saved}^3:${file}`], repoPath)).stdout.trim()
           const workingBlob = (await exec(['hash-object', '--', file], repoPath)).stdout.trim()
@@ -2505,15 +2549,26 @@ ${lastError}` : '')
           await fs.promises.unlink(absolute)
         }
       }
-    } else await save(() => exec(args, repoPath))
+    } else {
+      // A tracked-only push avoids Git's repeated walks for saving and cleaning
+      // untracked files. A stale positive merely takes the conservative path.
+      phase?.('Checking for untracked files')
+      const hasUntracked = this.lastUntrackedRepo === repoPath || await execSafe(
+        ['ls-files', '-z', '--others', '--exclude-standard', '--directory', '--no-empty-directory'], repoPath,
+      ).then(result => result.exitCode !== 0 || result.stdout.length > 0, () => true)
+      if (hasUntracked) args.push('--include-untracked')
+      phase?.(hasUntracked ? 'Saving tracked and untracked changes' : 'Saving tracked changes')
+      await save(() => exec(args, repoPath))
+      if (this.lastUntrackedRepo === repoPath) this.lastUntrackedRepo = undefined
+    }
   }
 
   async stashPop(repoPath: string, ref: string): Promise<void> {
-    await exec(['stash', 'pop', ref], repoPath)
+    await exec(['stash', 'pop', '--quiet', ref], repoPath)
   }
 
   async stashApply(repoPath: string, ref: string): Promise<void> {
-    await exec(['stash', 'apply', ref], repoPath)
+    await exec(['stash', 'apply', '--quiet', ref], repoPath)
   }
 
   async stashDrop(repoPath: string, ref: string): Promise<void> {
@@ -2555,14 +2610,14 @@ ${lastError}` : '')
   }
 
   /** Switch to an existing branch. */
-  async checkout(repoPath: string, branch: string): Promise<void> {
+  async checkout(repoPath: string, branch: string, progress?: ProgressCallback): Promise<void> {
     // A git-lfs lock-cache failure surfaces *after* git has already moved HEAD,
     // so recovery must first ask whether the switch happened rather than blindly
     // re-running — `checkout --track -b` would then fail with "branch already
     // exists" and turn a recoverable hiccup into a hard stop.
-    const checkout = async (args: string[]) => this.runWithLfsRecovery(
+    const checkout = async (args: string[], options: string[] = []) => this.runWithLfsRecovery(
       repoPath,
-      await this.authenticatedArgs(repoPath, args),
+      await this.authenticatedArgs(repoPath, [...options, ...args]),
       {
         alreadyDone: async () => (await this.currentBranch(repoPath)) === branch,
         // If the branch was created before git-lfs failed, the plain switch is
@@ -2580,7 +2635,7 @@ ${lastError}` : '')
     // that exists on disk.
     const locals = await this.refNames(repoPath, 'refs/heads/')
     if (locals.includes(branch)) {
-      await checkout(['checkout', branch])
+      await switchWithPermissions(repoPath, 'refs/heads/' + branch, options => checkout(['checkout', branch], options), progress)
       return
     }
 
@@ -2600,7 +2655,7 @@ ${lastError}` : '')
     const remoteRef = `origin/${branch}`
     const remotes = await this.refNames(repoPath, 'refs/remotes/origin/')
     if (remotes.includes(remoteRef)) {
-      await checkout(['checkout', '--track', '-b', branch, remoteRef])
+      await switchWithPermissions(repoPath, 'refs/remotes/' + remoteRef, options => checkout(['checkout', '--track', '-b', branch, remoteRef], options), progress)
       return
     }
 
@@ -3247,6 +3302,52 @@ ${lastError}` : '')
   private static readonly REMOTE_URL_TTL = 5 * 60 * 1000 // 5 minutes
 
   private _sizeCache = new Map<string, { ts: number; result: SizeBreakdown }>()
+  private readonly summaries = new Map<string, {
+    expires: number
+    result: Promise<{ inUse: boolean; untracked: string[] }>
+  }>()
+
+  // Sidebar detection can stop at a root rule. Overview needs effective
+  // attributes, including nested overrides, but never pointer data or sizes.
+  async lfsSummary(repoPath: string, detectionOnly = false) {
+    const key = path.resolve(repoPath).toLowerCase()
+    const attrs = await fs.promises.readFile(path.join(repoPath, '.gitattributes'), 'utf8').catch(() => '')
+    const root = attrs.split('\n').some(line =>
+      !line.trimStart().startsWith('#') && /\sfilter=lfs(?:\s|$)/.test(line))
+    if (detectionOnly && root) return { inUse: true, untracked: [] }
+    const cached = this.summaries.get(key)
+    if (cached && cached.expires > Date.now()) return cached.result
+    const entry = { expires: Infinity, result: this.scanCoverage(repoPath, root) }
+    this.summaries.set(key, entry)
+    entry.result.then(
+      () => { entry.expires = Date.now() + GitService.LFS_TTL },
+      () => { entry.expires = Date.now() + GitService.LFS_FAILURE_TTL },
+    )
+    return entry.result
+  }
+
+  private async scanCoverage(repoPath: string, inUse: boolean) {
+    const deadline = Date.now() + GitService.LFS_SCAN_BUDGET_MS
+    const uncovered = new Set<string>()
+    const paths = nulPaths((await exec(['ls-files', '-z'], repoPath)).stdout)
+    const candidates = inUse ? paths.filter(f => BINARY_EXTS.has(path.extname(f).toLowerCase())) : paths
+    for (let i = 0; i < candidates.length; i += 8000) {
+      assertWithinBudget(deadline, 'Checking LFS coverage')
+      const batch = candidates.slice(i, i + 8000)
+      const { stdout } = await execWithStdin(['check-attr', '-z', '--stdin', 'filter'], repoPath, batch.join('\0') + '\0')
+      const fields = stdout.split('\0')
+      if (fields.length !== batch.length * 3 + 1) throw new Error('Incomplete Git attribute response')
+      for (let j = 0; j < batch.length; j++) {
+        if (fields[j * 3 + 2] === 'lfs') inUse = true
+        else {
+          const ext = path.extname(batch[j]).toLowerCase()
+          if (BINARY_EXTS.has(ext)) uncovered.add('*' + ext)
+        }
+      }
+    }
+    return { inUse, untracked: [...uncovered].sort() }
+  }
+
   private _lfsCache  = new Map<string, { ts: number; result: LFSStatus }>()
   // Failures are cached too, and the in-flight promise is shared. See lfsStatus.
   private _lfsFailures = new Map<string, { ts: number; message: string }>()
@@ -3702,6 +3803,7 @@ ${lastError}` : '')
     const key = path.resolve(repoPath).toLowerCase()
 
     if (force) {
+      this.summaries.delete(key)
       this._lfsCache.delete(key)
       this._lfsFailures.delete(key)
     } else {
@@ -3890,6 +3992,7 @@ ${lastError}` : '')
   /** Invalidate the LFS cache for a repo (call after lfsTrack/Untrack). */
   invalidateLfsCache(repoPath: string): void {
     const key = path.resolve(repoPath).toLowerCase()
+    this.summaries.delete(key)
     this._lfsCache.delete(key)
     // The remembered failure goes too: whatever just changed .gitattributes is
     // exactly the kind of event that makes a previous failure not worth keeping.

@@ -65,7 +65,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged }: MergePre
     try {
       await opRun(`Merging ${targetBranch}…`, () => ipc.merge(repoPath, targetBranch))
       await refreshStatus()
-      bumpSyncTick()
+      bumpSyncTick(true)
       onMerged()
       onClose()
     } catch (e) {

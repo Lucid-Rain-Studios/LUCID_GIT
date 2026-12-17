@@ -165,7 +165,12 @@ export function ResolveDialog({
       } catch (restoreError) {
         showStatusToast('Could not restore ' + originalBranch + '. Check the current branch before continuing.')
         cleanupError = restoreError
-      } finally { try { if (useRepoStore.getState().repoPath === repoPath) await refreshStatus() } finally { bumpSyncTick() } }
+      } finally {
+        if (useRepoStore.getState().repoPath === repoPath) {
+          try { await refreshStatus() }
+          finally { if (useRepoStore.getState().repoPath === repoPath) bumpSyncTick(true) }
+        }
+      }
     }
     if (cleanupError) throw cleanupError
     await runStep('Merging PR #' + pr.number, () => prTaskIpc.githubMergePR({ owner, repo, prNumber: pr.number, repoPath, expectedSha: mergeSha }))

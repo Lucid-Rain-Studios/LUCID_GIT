@@ -732,7 +732,7 @@ export interface LucidGitAPI {
   isRepo: (repoPath: string) => Promise<boolean>
   repoRoot: (repoPath: string) => Promise<string>
   clone: (args: { url: string; dir: string; depth?: number }) => Promise<void>
-  status: (repoPath: string) => Promise<FileStatus[]>
+  status: (repoPath: string, panel?: boolean) => Promise<FileStatus[]>
   diagnoseIndex: (repoPath: string) => Promise<IndexDiagnosis>
   repairIndex: (repoPath: string, token: string) => Promise<IndexRepairResult>
   undoIndexRepair: (repoPath: string, id: string) => Promise<void>
@@ -818,6 +818,7 @@ export interface LucidGitAPI {
   unlockFolderMine: (repoPath: string, folderPath: string) => Promise<{ unlocked: number; failed: number }>
 
   // LFS
+  lfsSummary:   (repoPath: string, detectionOnly?: boolean) => Promise<{ inUse: boolean; untracked: string[] }>
   lfsStatus:    (repoPath: string, force?: boolean) => Promise<LFSStatus>
   lfsRestore:   (repoPath: string, download?: boolean) => Promise<{ restored: number; remaining: number; remainingBytes: number }>
   lfsTrack:     (repoPath: string, patterns: string[]) => Promise<void>
@@ -998,7 +999,7 @@ export interface LucidGitAPI {
   onLockChanged: (cb: (event: { repoPath: string; locks: Lock[]; error?: string }) => void) => () => void
   onNotification: (cb: (notification: AppNotification) => void) => () => void
   onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void
-  onStatusChanged: (cb: () => void) => () => void
+  onStatusChanged: (cb: (kind?: 'content' | 'remote' | 'full' | 'both', repo?: string) => void) => () => void
 }
 
 // ── Window augmentation ───────────────────────────────────────────────────────

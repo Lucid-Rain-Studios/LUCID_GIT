@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '@/lib/visiblePolling'
 import React, { useState, useRef, useEffect } from 'react'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
@@ -41,8 +42,7 @@ export function StatusBar() {
 
   useEffect(() => {
     if (!isRunning) return
-    const timer = setInterval(() => setClock(Date.now()), 1_000)
-    return () => clearInterval(timer)
+    return pollWhileVisible(() => setClock(Date.now()), 1_000)
   }, [isRunning])
 
   useEffect(() => setDetailsOpen(false), [feedback])

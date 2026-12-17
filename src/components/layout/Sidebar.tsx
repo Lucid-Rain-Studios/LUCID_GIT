@@ -8,7 +8,7 @@ import { AppTooltip } from '@/components/ui/AppTooltip'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
 import { SETTINGS_CHANGED_EVENT } from '@/components/settings/GeneralSettings'
 import { usePerformanceStore } from '@/stores/performanceStore'
-import { pollWhileVisible } from '@/lib/visiblePolling'
+import { pollWhileVisible, whenVisible } from '@/lib/visiblePolling'
 
 export type TabId =
   | 'dashboard' | 'timeline' | 'branches'
@@ -148,8 +148,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
         if (!cancelled) setSyncCounts({ ahead: 0, behind: 0 })
       }
     }
-    loadSync()
-    const stop = pollWhileVisible(loadSync, syncPollMs)
+    const stop = pollWhileVisible(loadSync, syncPollMs, true)
     return () => {
       cancelled = true
       stop()
@@ -178,8 +177,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
       }
     }
 
-    loadOpenPrCount()
-    const stop = pollWhileVisible(loadOpenPrCount, panelPollMs)
+    const stop = pollWhileVisible(loadOpenPrCount, panelPollMs, true)
     return () => {
       cancelled = true
       stop()
@@ -187,6 +185,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
   }, [repoPath, isAdmin, prTick, panelPollMs])
 
   // ── Optional-feature visibility (Unreal / LFS): auto-detect + manual override ──
+  const [settingsReady, setSettingsReady] = useState(false)
   const [featureVis, setFeatureVis]   = useState<{ unreal: FeatureVisibility; lfs: FeatureVisibility }>({ unreal: 'auto', lfs: 'auto' })
   const [featureDetected, setFeatureDetected] = useState<{ lfs: boolean }>({ lfs: false })
 
@@ -205,6 +204,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
           setPreferredTerminal(s.preferredTerminal ?? 'auto')
         })
         .catch(() => {})
+        .finally(() => setSettingsReady(true))
     }
     load()
     window.addEventListener(SETTINGS_CHANGED_EVENT, load)
@@ -244,15 +244,14 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
       setFeatureDetected({ lfs: false })
       return
     }
-    ;(async () => {
-      const [lfs] = await Promise.allSettled([ipc.lfsStatus(repoPath)])
-      if (cancelled) return
-      const lfsUsed = lfs.status === 'fulfilled'
-        && ((lfs.value?.tracked?.length ?? 0) > 0 || (lfs.value?.objects ?? 0) > 0)
-      setFeatureDetected({ lfs: lfsUsed })
-    })()
-    return () => { cancelled = true }
-  }, [repoPath, syncTick])
+    if (!settingsReady || featureVis.lfs !== 'auto') return
+    const stop = whenVisible(() => {
+      ipc.lfsSummary(repoPath, true).then(result => {
+        if (!cancelled) setFeatureDetected({ lfs: result.inUse })
+      }).catch(() => { if (!cancelled) setFeatureDetected({ lfs: false }) })
+    })
+    return () => { cancelled = true; stop() }
+  }, [repoPath, syncTick, settingsReady, featureVis.lfs])
 
   // Resolve a nav item to whether the feature gate allows it (non-gated items pass).
   const featureAllows = useCallback((id: TabId): boolean => {

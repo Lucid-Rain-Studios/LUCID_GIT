@@ -155,7 +155,7 @@ async function diagnostics(repo: string, state: MergeContext, withActivity = fal
 }
 
 /** Persist BEFORE starting: a process crash must not turn a failed write into a finishable merge. */
-export async function guardedMergeOperation<T>(repo: string, operation: string, run: () => Promise<T>): Promise<T> {
+export async function guardedMergeOperation<T>(repo: string, operation: string, run: (before: MergeContext) => Promise<T>): Promise<T> {
   const before = await context(repo)
   lastLeftoverCheck.delete(leftoverKey(repo))
   if (before.incoming.length) {
@@ -168,7 +168,7 @@ export async function guardedMergeOperation<T>(repo: string, operation: string, 
   await fs.writeFile(file, JSON.stringify(record), 'utf8')
   logService.info('git.merge-safety', `Merge started: ${JSON.stringify({ ...record, repo })}`)
   try {
-    const result = await run()
+    const result = await run(before)
     const after = await context(repo)
     logService.info('git.merge-safety', `Merge completed: ${JSON.stringify({ id: record.id, operation, ...await diagnostics(repo, after) })}`)
     await fs.rm(file, { force: true })

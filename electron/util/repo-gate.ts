@@ -60,6 +60,7 @@ interface Holder {
 }
 
 interface RepoGate {
+  refreshBarrier?: Promise<void>
   activeReads: number
   activeWrite: boolean
   waiting: Waiter[]
@@ -229,6 +230,10 @@ export async function withRepoSlot<T>(
   }
   const holder: Holder = { kind, label, since: Date.now() }
   gate.holders.add(holder)
+  let releaseRefresh: (() => void) | undefined
+  if (kind === 'write') {
+    gate.refreshBarrier = new Promise<void>(resolve => { releaseRefresh = resolve })
+  }
 
   const token = { key, active: true }
   try {
@@ -238,6 +243,10 @@ export async function withRepoSlot<T>(
   } finally {
     token.active = false
     gate.holders.delete(holder)
+    if (releaseRefresh) {
+      delete gate.refreshBarrier
+      releaseRefresh()
+    }
     release(gate, kind)
     pump(key)
   }
@@ -252,6 +261,13 @@ export function shutdownRepoGate(): void {
     }
     pump(key)
   }
+}
+
+/** Refreshes requested during a long write can wait for its release before queuing. */
+export function pendingRefreshBarrier(repoPath: string, internal = false): Promise<void> | undefined {
+  const key = gateKey(repoPath)
+  const held = heldSlot.getStore()
+  return internal && held?.active && held.key === key ? undefined : gates.get(key)?.refreshBarrier
 }
 
 /** Current gate state for a repository. Diagnostics and tests only. */

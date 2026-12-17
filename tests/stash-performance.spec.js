@@ -21,6 +21,61 @@ function repoStore(api = {}) {
   return { state, calls }
 }
 
+test('asset-only notifications issue one read and one store update even with unchanged status codes', async () => {
+  const files = [file('Map.umap')], { state, calls } = repoStore({ status: () => files.map(f => ({ ...f })) })
+  state.setState({ fileStatus: files })
+  let renders = 0
+  const off = state.subscribe(() => renders++)
+  await state.getState().silentRefresh(true)
+  off()
+  expect(calls).toEqual([['status', 'repo']])
+  expect(renders).toBe(1)
+  expect(state.getState().fileStatus).toBe(files)
+  expect(state.getState().statusTick).toBe(1)
+})
+
+test('an edit during a background scan gets one fresh follow-up, upgraded by metadata changes', async () => {
+  const scan = deferred(); let reads = 0
+  const { state, calls } = repoStore({ status: () => ++reads === 1 ? scan.promise : [file('new')] })
+  const first = state.getState().silentRefresh(true)
+  const burst = Array.from({ length: 25 }, () => state.getState().silentRefresh(true))
+  const metadata = state.getState().silentRefresh()
+  scan.resolve([file('old')])
+  await Promise.all([first, ...burst, metadata])
+  expect(reads).toBe(2)
+  expect(calls.filter(c => c[0] === 'currentBranch')).toHaveLength(1)
+  expect(state.getState().fileStatus[0].path).toBe('new')
+})
+
+test('a late edit during an explicit refresh survives and does not repeat branch discovery', async () => {
+  const scan = deferred(); let reads = 0
+  const { state, calls } = repoStore({ status: () => ++reads === 1 ? scan.promise : [file('edited')] })
+  const first = state.getState().refreshStatus()
+  const later = state.getState().silentRefresh(true)
+  scan.resolve([])
+  await Promise.all([first, later])
+  expect(reads).toBe(2)
+  expect(calls.filter(c => c[0] === 'branchList')).toHaveLength(1)
+  expect(state.getState().fileStatus[0].path).toBe('edited')
+})
+
+test('remote sync preserves unchanged branch rows and avoids a second explicit reload', async () => {
+  let tipHash = 'abc'
+  const { state, calls } = repoStore({ branchList: () => [{ name: 'main', tipHash }] })
+  await state.getState().loadBranches()
+  const initial = state.getState().branches
+  state.getState().bumpSyncTick(true)
+  expect(calls).toEqual([['branchList', 'repo']])
+  state.getState().bumpSyncTick()
+  await flush()
+  expect(state.getState().branches).toBe(initial)
+  tipHash = 'def'
+  state.getState().bumpSyncTick()
+  await flush()
+  expect(state.getState().branches[0].tipHash).toBe('def')
+  expect(calls.every(c => c[0] === 'branchList')).toBe(true)
+})
+
 test('stash refresh reads only status, preserves identical arrays and advances file revisions', async () => {
   const files = [file()], { state, calls } = repoStore({ status: () => files.map(f => ({ ...f })) })
   state.setState({ fileStatus: files })

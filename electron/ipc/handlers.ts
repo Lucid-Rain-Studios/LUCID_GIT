@@ -1,4 +1,5 @@
 import { isGitHubLockOwner } from '../util/github-login'
+import { stat } from 'node:fs/promises'
 import path from 'path'
 import { app, ipcMain, dialog, shell, BrowserWindow, powerMonitor, type IpcMainInvokeEvent } from 'electron'
 import { permissionService } from '../services/PermissionService'
@@ -17,10 +18,10 @@ import { PresenceSession } from '../services/PresenceSession'
 import type { PresenceEntry, FirebasePresenceConfig } from '../types'
 import type { RecoveryGitTask } from '../indexRecoveryTypes'
 import { CHANNELS } from './channels'
-import { exec, execSafe, execWithStdin, withGitTimeout, preemptRepoReads } from '../util/dugite-exec'
+import { exec, execSafe, execWithStdin, withGitTimeout, withGitReadSignal, preemptRepoReads } from '../util/dugite-exec'
 import { logFailureContext } from '../util/diagnostics'
 import { parseNumstat } from '../util/git-paths'
-import { withRepoSlot, repoSlotState } from '../util/repo-gate'
+import { withRepoSlot, repoSlotState, pendingRefreshBarrier } from '../util/repo-gate'
 import { gitService } from '../services/GitService'
 import { indexRecoveryService } from '../services/IndexRecoveryService'
 import { authService } from '../services/AuthService'
@@ -65,6 +66,7 @@ const coalescedReads = new Map<string, Promise<unknown>>()
 // Previously this covered push and pull alone, and every other long operation
 // here had no terminator at all.
 const PROGRESS_CHANNELS = new Set<string>([
+  CHANNELS.GIT_STASH_SAVE, CHANNELS.GIT_STASH_POP, CHANNELS.GIT_STASH_APPLY, CHANNELS.GIT_CHECKOUT,
   CHANNELS.GIT_PUBLISH_PR_BRANCH,
   CHANNELS.GIT_BRANCH_CREATE,
   CHANNELS.CLEANUP_GC, CHANNELS.CLEANUP_SHALLOW, CHANNELS.CLEANUP_SIZE,
@@ -343,6 +345,9 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       // armed inside the slot rather than around the wait for one.
       if (repoPath === null) return run()
       if (!COALESCED_READS.has(channel)) return withRepoSlot(repoPath, 'read', run, undefined, channel)
+      // Wait outside the read queue so refreshes share a fresh result after long writes.
+      const barrier = pendingRefreshBarrier(repoPath)
+      if (barrier) await barrier
       // Startup asks for the same cheap answer from a dozen panels at once; sharing
       // one in-flight call keeps them from filling every read slot. Never join
       // once a write is active or queued, so no caller gets a pre-write answer.
@@ -421,8 +426,11 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     return gitService.isRepo(repoPath)
   })
 
-  handleRead(CHANNELS.GIT_STATUS, async (_event, repoPath: string) => {
-    return gitService.status(repoPath)
+  handleRead(CHANNELS.GIT_STATUS, async (_event, repoPath: string, panel = false) => {
+    const covered = panel ? watcherService.beginPanelRead(repoPath) : undefined
+    const result = await gitService.status(repoPath)
+    covered?.()
+    return result
   })
 
   handle(CHANNELS.GIT_INDEX_DIAGNOSE, (_event, repoPath: string) => indexRecoveryService.diagnose(repoPath))
@@ -641,16 +649,69 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     return gitService.stashList(repoPath)
   })
 
-  handle(CHANNELS.GIT_STASH_SAVE, async (_event, repoPath: string, message?: string, paths?: string[]) => {
-    return gitService.stashSave(repoPath, message, paths)
+  const stashOperation = async (event: IpcMainInvokeEvent, repo: string, action: string,
+    run: (phase: (label: string) => void) => Promise<void>) => {
+    const started = Date.now()
+    const phases: { label: string; atMs: number }[] = []
+    let current = ''
+    const send = (label: string, done = false) => {
+      if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, {
+        id: 'stash-' + action, label, status: done ? 'done' : 'running',
+        ...(done ? { overallProgress: 100 } : {}),
+      })
+    }
+    const phase = (label: string) => {
+      current = label
+      phases.push({ label, atMs: Date.now() - started })
+      send(label)
+    }
+    // An ordinary stash writes refs/stash before cleaning up the worktree.
+    // Sample just that marker. Missing/packed refs still get elapsed progress.
+    let closed = false
+    let checkpointMs: number | undefined
+    const sample = async () => {
+      if (action !== 'save' || checkpointMs !== undefined) return
+      const stamp = (await stat(path.join(repo, '.git', 'refs', 'stash')).catch(() => null))?.mtimeMs
+      if (stamp && stamp >= started) checkpointMs = Math.round(stamp - started)
+    }
+    const timer = setInterval(async () => {
+      await sample()
+      if (closed) return
+      const label = checkpointMs !== undefined ? 'Finishing stash cleanup' : current
+      send(label + ' (' + Math.floor((Date.now() - started) / 1000) + 's)')
+    }, 2000)
+    let success = false
+    try {
+      await run(phase)
+      success = true
+      send('Stash ' + action + ' complete', true)
+    } finally {
+      closed = true
+      clearInterval(timer)
+      const elapsedMs = Date.now() - started
+      await sample()
+      const cleanupMs = checkpointMs === undefined ? undefined : elapsedMs - checkpointMs
+      try { logService.info('git.stash', JSON.stringify({ repo, action, success, phases, checkpointMs, cleanupMs, elapsedMs })) }
+      catch { /* A diagnostics failure must not change a completed stash operation. */ }
+    }
+  }
+
+  handle(CHANNELS.GIT_STASH_SAVE, async (event, repoPath: string, message?: string, paths?: string[]) => {
+    return stashOperation(event, repoPath, 'save', phase => gitService.stashSave(repoPath, message, paths, phase))
   })
 
-  handle(CHANNELS.GIT_STASH_POP, async (_event, repoPath: string, ref: string) => {
-    return runGitOp('Stash pop', () => gitService.stashPop(repoPath, ref))
+  handle(CHANNELS.GIT_STASH_POP, async (event, repoPath: string, ref: string) => {
+    return stashOperation(event, repoPath, 'pop', phase => {
+      phase('Restoring changes and removing the stash on success')
+      return runGitOp('Stash pop', () => gitService.stashPop(repoPath, ref))
+    })
   })
 
-  handle(CHANNELS.GIT_STASH_APPLY, async (_event, repoPath: string, ref: string) => {
-    return gitService.stashApply(repoPath, ref)
+  handle(CHANNELS.GIT_STASH_APPLY, async (event, repoPath: string, ref: string) => {
+    return stashOperation(event, repoPath, 'apply', phase => {
+      phase('Applying stashed changes')
+      return gitService.stashApply(repoPath, ref)
+    })
   })
 
   handle(CHANNELS.GIT_STASH_DROP, async (_event, repoPath: string, ref: string) => {
@@ -725,8 +786,13 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     return permissionService.getCachedPermission(repoPath)
   })
 
-  handle(CHANNELS.GIT_CHECKOUT, async (_event, repoPath: string, branch: string) => {
-    return runGitOp('Checkout', () => gitService.checkout(repoPath, branch))
+  handle(CHANNELS.GIT_CHECKOUT, async (event, repoPath: string, branch: string) => {
+    const send = (step: import('../types').OperationStep) => {
+      if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, step)
+    }
+    send({ id: 'branch-checkout', label: 'Switching branches', status: 'running' })
+    await runGitOp('Checkout', () => gitService.checkout(repoPath, branch, send))
+    send({ id: 'branch-checkout', label: 'Switched branches', status: 'done', overallProgress: 100 })
   })
 
   handle(CHANNELS.GIT_MERGE_PREVIEW, async (_event, repoPath: string, targetBranch: string, baseBranch?: string) => {
@@ -848,6 +914,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     })
   })
 
+  handleRead(CHANNELS.LFS_SUMMARY, (_event, repoPath: string, detectionOnly?: boolean) =>
+    gitService.lfsSummary(repoPath, detectionOnly))
   handleRead(CHANNELS.LFS_STATUS, async (_event, repoPath: string, force?: boolean) => {
     return gitService.lfsStatus(repoPath, force ?? false)
   })
@@ -1253,13 +1321,13 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   // ── File-system watcher ───────────────────────────────────────────────────
   handle(CHANNELS.GIT_WATCH_STATUS, async (event, repoPath: string) => {
     const sender = event.sender
-    await watcherService.watch(repoPath, () => {
+    await watcherService.watch(repoPath, kind => {
       if (sender.isDestroyed()) return
       const win = BrowserWindow.fromWebContents(sender)
       if (win && !win.isDestroyed()) {
-        win.webContents.send(CHANNELS.EVT_STATUS_CHANGED)
+        win.webContents.send(CHANNELS.EVT_STATUS_CHANGED, kind, repoPath)
       }
-    }, () => repoSlotState(repoPath).activeWrite)
+    }, () => repoSlotState(repoPath).activeWrite, read => withRepoSlot(repoPath, 'read', read, undefined, 'watcher:index'))
   })
 
   handle(CHANNELS.GIT_UNWATCH_STATUS, (_event, repoPath: string) => {
@@ -1534,7 +1602,30 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     prMonitorService.markResolved(repoPath, prNumber)
   })
 
-  handle(CHANNELS.SEARCH_REPO, async (_event, repoPath: string, query: string) => {
-    return gitService.searchRepo(repoPath, query)
+  const searches = new Map<number, AbortController>()
+  handle(CHANNELS.SEARCH_REPO, async (event, repoPath: string, query: string) => {
+    const sender = event.sender
+    const id = sender.id
+    searches.get(id)?.abort()
+    const empty = { commits: [], branches: [], files: [] }
+    if (query.trim().length < 2) return empty
+    const controller = new AbortController()
+    searches.set(id, controller)
+    const abort = () => controller.abort()
+    sender.once('destroyed', abort)
+    try {
+      return await withRepoSlot(repoPath, 'read', () => withGitTimeout(async () => {
+        if (controller.signal.aborted) return empty
+        const tracked = await watcherService.searchPaths(repoPath)
+        if (controller.signal.aborted) return empty
+        return withGitReadSignal(controller.signal, () => gitService.searchRepo(repoPath, query, tracked))
+      }, READ_TIMEOUT_MS, CHANNELS.SEARCH_REPO), undefined, CHANNELS.SEARCH_REPO)
+    } catch (error) {
+      if (controller.signal.aborted) return empty
+      throw error
+    } finally {
+      sender.removeListener('destroyed', abort)
+      if (searches.get(id) === controller) searches.delete(id)
+    }
   })
 }

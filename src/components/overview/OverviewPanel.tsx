@@ -1,3 +1,4 @@
+import { whenVisible } from '@/lib/visiblePolling'
 import { useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { usePRReviewStore } from '@/stores/prReviewStore'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -600,7 +601,7 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
   const { fileStatus } = useRepoStore()
 
   const [sync,       setSync]       = useState<SyncStatus     | null>(null)
-  const [lfs,        setLfs]        = useState<LFSStatus      | null>(null)
+  const [lfs,        setLfs]        = useState<Pick<LFSStatus, 'untracked'> | null>(null)
   const [size,       setSize]       = useState<SizeBreakdown  | null>(null)
   const [locks,      setLocks]      = useState<number>(0)
   const [activity,   setActivity]   = useState<BranchActivity[]>([])
@@ -621,11 +622,7 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
     return () => { mounted.current = false }
   }, [])
 
-  // Pull requests load on their own chain. They share nothing with the local
-  // repository probes but the repo path, and a single slow probe (`git lfs
-  // ls-files` takes minutes on a large Unreal repo) must never hold the PR
-  // card in its spinner. `finally` clears the spinner on every exit path,
-  // including an unmount partway through.
+  // Keep the PR card independent of slow local repository reads.
   const loadPRs = useCallback(async () => {
     setPrsLoading(true)
     try {
@@ -657,21 +654,28 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
     }
   }, [repoPath])
 
+  const overviewRequest = useRef(0)
+  useEffect(() => {
+    setLfs(null)
+    overviewRequest.current++
+  }, [repoPath])
   const loadAll = useCallback(async () => {
     setRefreshing(true)
+    const request = ++overviewRequest.current
     const prsDone = loadPRs()
-    const [branchR, syncR, lfsR, locksR, activityR, commitsR] = await Promise.allSettled([
+    void ipc.lfsSummary(repoPath).then(result => {
+      if (mounted.current && request === overviewRequest.current) setLfs(result)
+    }).catch(() => { if (mounted.current && request === overviewRequest.current) setLfs(null) })
+    const [branchR, syncR, locksR, activityR, commitsR] = await Promise.allSettled([
       ipc.currentBranch(repoPath),
       ipc.getSyncStatus(repoPath),
-      ipc.lfsStatus(repoPath),
       ipc.listLocks(repoPath),
       ipc.gitBranchActivity(repoPath),
       ipc.log(repoPath, { limit: 20 }),
     ])
-    if (mounted.current) {
+    if (mounted.current && request === overviewRequest.current) {
       if (branchR.status   === 'fulfilled') setBranch(branchR.value)
       if (syncR.status     === 'fulfilled') setSync(syncR.value)
-      if (lfsR.status      === 'fulfilled') setLfs(lfsR.value)
       if (locksR.status    === 'fulfilled') setLocks(locksR.value.length)
       if (activityR.status === 'fulfilled') setActivity(activityR.value)
       if (commitsR.status  === 'fulfilled') setCommits(commitsR.value)
@@ -686,23 +690,15 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
   // press Refresh. Auth/configuration errors wait for explicit user action.
   useEffect(() => {
     if (prsError?.kind !== 'unavailable' && prsError?.kind !== 'rate-limited') return
-    const retry = window.setTimeout(() => loadPRs(), 30_000)
-    return () => window.clearTimeout(retry)
+    let stop: (() => void) | undefined
+    const retry = window.setTimeout(() => { stop = whenVisible(() => void loadPRs()) }, 30_000)
+    return () => { window.clearTimeout(retry); stop?.() }
   }, [prsError, loadPRs])
 
   // Refresh when history or PR state changes (fetch, pull, push, PR merge/close, branch switch)
   const historyTick    = useRepoStore(s => s.historyTick)
   const prTick         = useRepoStore(s => s.prTick)
-  const historyTickRef = useRef(historyTick)
-  const prTickRef      = useRef(prTick)
-  const loadAllRef     = useRef(loadAll)
-  useEffect(() => { loadAllRef.current = loadAll }, [loadAll])
-  useEffect(() => {
-    if (historyTick === historyTickRef.current && prTick === prTickRef.current) return
-    historyTickRef.current = historyTick
-    prTickRef.current = prTick
-    loadAllRef.current()
-  }, [historyTick, prTick])
+  useEffect(() => whenVisible(() => void loadAll()), [loadAll, historyTick, prTick])
 
   const loadSize = useCallback(async () => {
     if (!mounted.current) return
@@ -724,8 +720,6 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
     setSize(null)
     setSizeLoading(false)
   }, [repoPath])
-
-  useEffect(() => { loadAll() }, [loadAll])
 
   const stagedCount   = React.useMemo(() => fileStatus.filter(f =>  f.staged).length, [fileStatus])
   const unstagedCount = React.useMemo(() => fileStatus.filter(f => !f.staged).length, [fileStatus])
@@ -749,7 +743,7 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
         locksDot:   locks > 0 ? '#e8622f' : '#344057',
         locksLabel: locks === 0 ? 'No locks' : `${locks} lock${locks !== 1 ? 's' : ''}`,
         lfsWarnDot: (lfs?.untracked.length ?? 0) > 0 ? '#f5a832' : lfs ? '#2dbd6e' : '#344057',
-        lfsLabel:   !lfs ? 'LFS —' : (lfs.untracked.length > 0 ? `⚠ ${lfs.untracked.length} untracked` : 'LFS OK'),
+        lfsLabel:   !lfs ? 'LFS —' : (lfs.untracked.length > 0 ? `⚠ ${lfs.untracked.length} uncovered file type${lfs.untracked.length === 1 ? '' : 's'}` : 'LFS OK'),
         sizeDot:    !size ? '#344057'
           : size.totalBytes > 5 * 1_073_741_824 ? '#e84545'
           : size.totalBytes > 2 * 1_073_741_824 ? '#f5a832'
@@ -763,7 +757,7 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
     if (sync && sync.behind > 0)
       w.push({ msg: `${sync.behind} commit${sync.behind !== 1 ? 's' : ''} behind ${sync.remoteName}/${sync.remoteBranch}`, color: sync.behind > 5 ? '#e84545' : '#f5a832' })
     if ((lfs?.untracked.length ?? 0) > 0)
-      w.push({ msg: `${lfs!.untracked.length} large file${lfs!.untracked.length !== 1 ? 's' : ''} not tracked in LFS`, color: '#f5a832' })
+      w.push({ msg: `${lfs!.untracked.length} binary file type${lfs!.untracked.length !== 1 ? 's' : ''} outside LFS`, color: '#f5a832' })
     if (size && size.totalBytes > 5 * 1_073_741_824)
       w.push({ msg: `Repository is ${fmtBytes(size.totalBytes)} — consider cleanup`, color: '#f5a832' })
     if (sync && !sync.hasUpstream)

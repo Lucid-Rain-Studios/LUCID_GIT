@@ -60,8 +60,7 @@ function expectPulledWithLocalChanges(origin, repo) {
   expect(fs.existsSync(path.join(repo, '.git/index.lock'))).toBe(false)
 }
 
-function pullHandler(log) {
-  const handlers = new Map()
+function pullHandler(log, handlers = new Map()) {
   const real = service()
   const gitService = new Proxy(real, { get: (target, key) => {
     const value = target[key]
@@ -80,6 +79,24 @@ function pullHandler(log) {
   const { CHANNELS } = require(path.join(DIST, 'ipc/channels'))
   return (repo) => handlers.get(CHANNELS.GIT_PULL)({ sender: { isDestroyed: () => false, send() {} } }, repo)
 }
+
+test('repeated refreshes wait outside the gate during pull then share one fresh read', async () => {
+  const handlers = new Map(), log = []
+  pullHandler(log, handlers)
+  const { CHANNELS } = require(path.join(DIST, 'ipc/channels'))
+  const gate = require(path.join(DIST, 'util/repo-gate'))
+  const { repo } = behindWithLocalChanges()
+  let reads
+  await gate.withRepoSlot(repo, 'write', async () => {
+    reads = Array.from({ length: 10 }, () => handlers.get(CHANNELS.GIT_REMOTE_URL)({}, repo))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(gate.repoSlotState(repo).waiting).toBe(0)
+    expect(log).not.toContain('gitService.getRemoteUrl')
+    git(repo, 'remote', 'set-url', 'origin', 'changed')
+  }, undefined, CHANNELS.GIT_PULL)
+  expect(await Promise.all(reads)).toEqual(Array(10).fill('changed'))
+  expect(log.filter(item => item === 'gitService.getRemoteUrl')).toHaveLength(1)
+})
 
 test('Pull fast-forwards and keeps staged and unstaged local changes', async () => {
   const { origin, repo } = behindWithLocalChanges()

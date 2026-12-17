@@ -105,3 +105,22 @@ test('visible polling skips hidden ticks and catches up when the window returns'
   stop()
   expect(listeners.visibilitychange).toBeUndefined()
 })
+
+test('hidden panels defer initial reads, discard obsolete work and resume once', () => {
+  const events = new Set()
+  const document = { hidden: true, addEventListener: (_, fn) => events.add(fn), removeEventListener: (_, fn) => events.delete(fn) }
+  const { whenVisible, pollWhileVisible } = component('src/lib/visiblePolling.ts', {}, {
+    document, setInterval: () => 1, clearInterval() {},
+  }).exports
+  const calls = []
+  whenVisible(() => calls.push('old'))()
+  whenVisible(() => calls.push('new'))
+  const stop = pollWhileVisible(() => calls.push('sync'), 30000, true)
+  expect(calls).toEqual([])
+  document.hidden = false
+  events.forEach(fn => fn())
+  events.forEach(fn => fn())
+  expect(calls).toEqual(['new', 'sync'])
+  stop()
+  expect(events.size).toBe(0)
+})

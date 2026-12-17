@@ -6,13 +6,14 @@ const { gitService } = require(path.join(DIST, 'services/GitService'))
 test.afterAll(cleanup)
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
 
-function watcherHarness(platform = 'win32', linked = false) {
+function watcherHarness(platform = 'win32', linked = false, io) {
+  const kinds = [], delays = []
   const watchers = [], timers = new Map(); let next = 0, changes = 0, busy = false, index = 'H 100644 abc 0\tIntermediate/tracked.uasset\0'
   const repo = path.resolve('watch-test'), gitDir = linked ? path.resolve('other/.git/worktrees/linked') : path.join(repo, '.git')
   const common = linked ? path.resolve('other/.git') : gitDir
   let heldRead = null, indexReads = 0
   const service = component('electron/services/WatcherService.ts', {
-    'node:fs': { watch: (root, _, callback) => { const w = { root, callback, close: () => { w.closed = true }, on() {} }; watchers.push(w); return w } },
+    'node:fs': { promises: io, watch: (root, _, callback) => { const w = { root, callback, close: () => { w.closed = true }, on() {} }; watchers.push(w); return w } },
     chokidar: { watch: (root, options) => { const w = { root, options, events: {}, close: () => { w.closed = true }, on(event, fn) { w.events[event] = fn; return w } }; watchers.push(w); return w } },
     '../util/dugite-exec': { exec: async args => {
       if (args[0] === 'ls-files') indexReads++
@@ -20,13 +21,65 @@ function watcherHarness(platform = 'win32', linked = false) {
       return { stdout: args.includes('--absolute-git-dir') ? gitDir : args.includes('--git-common-dir') ? common : index }
     }, gitOpActivity: () => ({ inFlight: busy ? 1 : 0, ranDuring: () => false }) },
     './LogService': { logService: { warn() {} } }, './PerformanceService': { performanceService: { get: () => ({ watcherDelayMs: 100 }) } },
-  }, { process: { platform }, setTimeout: fn => { timers.set(++next, fn); return next }, clearTimeout: id => timers.delete(id) }).exports.watcherService
-  return { service, watchers, repo, gitDir, common, busy: value => { busy = value }, stage: () => { index = index.replace('abc', 'def') }, start: isWriting => service.watch(repo, () => changes++, isWriting),
+  }, { process: { platform }, setTimeout: (fn, delay) => { delays.push(delay); timers.set(++next, fn); return next }, clearTimeout: id => timers.delete(id) }).exports.watcherService
+  return { service, watchers, repo, gitDir, common, kinds, delays, busy: value => { busy = value }, stage: () => { index = index.replace('abc', 'def') }, start: isWriting => service.watch(repo, kind => { kinds.push(kind); changes++ }, isWriting),
+    actor: () => { index += 'H 100644 123 0\tContent/__ExternalActors__/Map/1/AA/Test.uasset\0' },
     indexReads: () => indexReads,
     holdRead: () => { heldRead = deferred(); return heldRead },
     flush: async () => { for (let round = 0; round < 5; round++) { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); await new Promise(resolve => setImmediate(resolve)) }; return changes },
     emit: (i, file, event = 'change') => platform === 'win32' ? watchers[i].callback(event, file) : watchers[i].events.all(event, path.join(watchers[i].root, file)) }
 }
+
+test('remote-only bursts avoid status, mixed events invalidate both and actor directory churn is bounded', async () => {
+  const h = watcherHarness()
+  h.actor(); await h.start()
+  for (let i = 0; i < 20; i++) h.emit(1, 'refs/remotes/origin/main')
+  await h.flush()
+  const dir = 'Content/__ExternalActors__/Map/1/AA'
+  for (let i = 0; i < 50; i++) h.emit(0, dir)
+  expect(h.delays.at(-1)).toBe(1200)
+  await h.flush()
+  h.emit(0, dir); h.emit(0, dir + '/Test.uasset')
+  expect(h.delays.at(-1)).toBe(100)
+  await h.flush()
+  h.emit(1, 'refs/remotes/origin/main'); h.emit(0, 'Map.umap')
+  await h.flush()
+  h.emit(0, dir, 'rename'); await h.flush()
+  expect(h.kinds).toEqual(['remote','content','content','both','full'])
+  expect(h.indexReads()).toBe(1)
+})
+
+test('a fresh UI read covers pending asset events but never a subsequent save or a failed read', async () => {
+  const h = watcherHarness(); await h.start()
+  h.emit(0, 'A.uasset')
+  h.service.beginPanelRead(h.repo)()
+  expect(await h.flush()).toBe(0)
+  h.emit(0, 'A.uasset')
+  const finish = h.service.beginPanelRead(h.repo)
+  h.emit(0, 'A.uasset'); finish()
+  expect(await h.flush()).toBe(1)
+  h.emit(0, 'B.umap'); h.service.beginPanelRead(h.repo)
+  expect(await h.flush()).toBe(2)
+  h.emit(1, 'HEAD'); h.service.beginPanelRead(h.repo)()
+  expect(await h.flush()).toBe(3)
+})
+
+test('duplicate index notifications reuse a verified identity, replacement and stat failures recheck', async () => {
+  let ino = 1n
+  const h = watcherHarness('win32', false, { stat: async () => {
+    if (!ino) throw Error('unknown')
+    return { ino, dev: 1n, ctimeNs: 10n, mtimeNs: 10n, size: 40n }
+  } })
+  await h.start()
+  expect([...(await h.service.searchPaths(h.repo))]).toEqual(['Intermediate/tracked.uasset'])
+  ino++
+  expect(await h.service.searchPaths(h.repo)).toBeUndefined()
+  for (let i = 0; i < 10; i++) { h.emit(1, 'index'); await h.flush() }
+  expect(h.indexReads()).toBe(2)
+  ino++; h.stage(); h.emit(1, 'index'); expect(await h.flush()).toBe(1)
+  ino = 0n; h.emit(1, 'index'); await h.flush()
+  expect(h.indexReads()).toBe(4)
+})
 
 for (const platform of ['win32', 'linux']) test(`${platform} watcher ignores metadata noise but retains asset/ref/index events`, async () => {
   const h = watcherHarness(platform); await h.start()
@@ -106,6 +159,43 @@ function repoFixture() {
   return repo
 }
 
+test('monitors defer behind a write without consuming the read queue or using a pre-write cache', async () => {
+  const repo = repoFixture(), service = new gitService.constructor()
+  const gate = require(path.join(DIST, 'util/repo-gate'))
+  await service.cachedStatus(repo)
+  const started = deferred(), finish = deferred()
+  const write = gate.withRepoSlot(repo, 'write', async () => {
+    started.resolve(); await finish.promise
+    fs.writeFileSync(path.join(repo, 'file.txt'), 'new')
+  }, undefined, 'git:commit')
+  await started.promise
+  const reads = Array.from({ length: 10 }, () => service.cachedStatus(repo))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(gate.repoSlotState(repo).waiting).toBe(0)
+  const result = await countGitSpawns(async () => {
+    finish.resolve(); await write
+    return Promise.all(reads)
+  })
+  expect(result.spawns).toBe(1)
+  expect(result.value.every(files => files[0]?.path === 'file.txt')).toBe(true)
+})
+
+test('a foreground scan can feed simultaneous monitors, never the reverse or across invalidation', async () => {
+  const repo = repoFixture()
+  const service = new gitService.constructor()
+  const shared = await countGitSpawns(() => Promise.all([service.cachedStatus(repo), service.status(repo, 'merge-overlap'), service.cachedStatus(repo)]))
+  expect(shared.spawns).toBe(1)
+  expect(shared.value).toEqual([[],[],[]])
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'changed')
+  expect((await service.status(repo, 'merge-overlap'))[0].path).toBe('file.txt')
+  const fresh = await countGitSpawns(() => {
+    const first = service.status(repo)
+    service.invalidateStatusCache(repo)
+    return Promise.all([first, service.cachedStatus(repo)])
+  })
+  expect(fresh.spawns).toBe(2)
+})
+
 for (const topology of ['direct', 'junction']) test(`Windows native watcher (${topology}) catches external stage/commit/save without refreshing for LFS cache churn`, async () => {
   test.skip(process.platform !== 'win32', 'Native Windows notification regression')
   const repo = repoFixture()
@@ -145,6 +235,10 @@ for (const topology of ['direct', 'junction']) test(`Windows native watcher (${t
     for (let i = 0; i < 3; i++) await gitService.status(repo)
     await pause(300); expect(changes).toBe(previous)
     previous = changes; fs.writeFileSync(path.join(repo, 'Asset.uasset'), 'Unreal save'); await changed(previous)
+    previous = changes; fs.renameSync(path.join(repo, 'Asset.uasset'), path.join(repo, 'Moved.uasset')); await changed(previous)
+    expect((await gitService.status(repo)).some(file => file.path === 'Moved.uasset')).toBe(true)
+    previous = changes; fs.unlinkSync(path.join(repo, 'Moved.uasset')); await changed(previous)
+    expect((await gitService.status(repo)).some(file => file.path === 'Moved.uasset')).toBe(false)
   } finally { service.unwatchAll(); performance.get = get; fs.watch = nativeWatch; if (alias) fs.unlinkSync(alias) }
 })
 
@@ -212,4 +306,33 @@ test('mutation invalidation cannot let an old sync request remove or satisfy the
   const ui = service.sharedSyncStatus('repo'), safety = service.getSyncStatus('repo')
   expect(requests).toHaveLength(6)
   requests[4].resolve({ ahead: 2 }); requests[5].resolve({ ahead: 3 }); await Promise.all([ui, safety])
+})
+
+test('palette uses a verified inventory and falls back to live Git with identical results', async () => {
+  const repo = repoFixture()
+  const live = await countGitSpawns(() => gitService.searchRepo(repo, 'file'))
+  const warm = await countGitSpawns(() => gitService.searchRepo(repo, 'file', new Set(['file.txt'])))
+  expect(warm.value.files).toEqual(['file.txt'])
+  expect(warm.value).toEqual(live.value)
+  expect(warm.spawns).toBe(live.spawns - 1)
+})
+
+test('LFS detection and coverage skip object inventory and honor nested overrides', async () => {
+  const repo = repoFixture(), service = new gitService.constructor()
+  service.lfsObjectTotals = () => { throw Error('unexpected object scan') }
+  fs.mkdirSync(path.join(repo, 'nested'))
+  for (const f of ['nested/a.uasset', 'other file.uasset', 'nested/b.umap']) fs.writeFileSync(path.join(repo, f), 'data')
+  git(repo, 'add', '.')
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '[attr]asset filter=lfs\n*.uasset asset\n')
+  fs.writeFileSync(path.join(repo, 'nested/.gitattributes'), '*.uasset -filter\n*.umap filter=lfs\n')
+  expect((await countGitSpawns(() => service.lfsSummary(repo, true))).spawns).toBe(0)
+  const result = await countGitSpawns(() => Promise.all([service.lfsSummary(repo), service.lfsSummary(repo)]))
+  expect(result.spawns).toBe(2)
+  expect(result.value[0]).toEqual({ inUse: true, untracked: ['*.uasset'] })
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '# *.uasset filter=lfs\n')
+  service.invalidateLfsCache(repo)
+  expect(await service.lfsSummary(repo, true)).toEqual({ inUse: true, untracked: ['*.uasset'] })
+  fs.writeFileSync(path.join(repo, 'nested/.gitattributes'), '')
+  service.invalidateLfsCache(repo)
+  expect(await service.lfsSummary(repo)).toEqual({ inUse: false, untracked: ['*.uasset', '*.umap'] })
 })

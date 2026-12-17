@@ -80,6 +80,7 @@ export const CHANNELS = {
   UNLOCK_FOLDER_MINE: 'lock:unlock-folder-mine',
 
   // LFS
+  LFS_SUMMARY:    'lfs:summary',
   LFS_STATUS:     'lfs:status',
   LFS_TRACK:      'lfs:track',
   LFS_UNTRACK:    'lfs:untrack',

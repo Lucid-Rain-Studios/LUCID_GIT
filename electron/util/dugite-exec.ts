@@ -68,6 +68,11 @@ let shutdownPromise: Promise<void> | null = null
  * carries this across every `await` in the handler, so a timeout can kill the
  * processes that handler started without touching anyone else's.
  */
+const readSignal = new AsyncLocalStorage<AbortSignal>()
+export function withGitReadSignal<T>(signal: AbortSignal, run: () => Promise<T>) {
+  return readSignal.run(signal, run)
+}
+
 const gitProcessScope = new AsyncLocalStorage<Set<number>[]>()
 
 function rememberGitCommand(repoKey: string, record: RecentGitCommand): void {
@@ -150,10 +155,21 @@ function registerGitProcess(child: ChildProcess, args: string[], repoPath = ''):
     record.signal = signal
     try { reportSlowGit(repoPath, record, args) } catch { /* logging must never disturb a git command */ }
   })
-  const forget = () => { record.endedAt ??= Date.now(); liveGitProcesses.delete(pid) }
+  const signal = readOnly ? readSignal.getStore() : undefined
+  const abort = () => {
+    const entry = liveGitProcesses.get(pid)
+    if (entry?.child === child) void stopGitProcess(pid, entry, 'superseded search').catch(() => {})
+  }
+  const forget = () => {
+    signal?.removeEventListener('abort', abort)
+    record.endedAt ??= Date.now()
+    if (liveGitProcesses.get(pid)?.child === child) liveGitProcesses.delete(pid)
+  }
   child.once('close', forget)
   child.once('exit', forget)
   child.once('error', forget)
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
   // dugite may finish locating its executable after shutdown has started.
   // Keep that late child tracked and terminate it as part of the same drain.
   if (gitShuttingDown) void stopGitProcess(pid, liveGitProcesses.get(pid)!, 'app shutting down').catch(() => {})
@@ -424,6 +440,7 @@ function entryFor(repoPath: string): RepoGitOps {
 
 /** Run `fn` with this repo counted as having a git process in flight. */
 async function trackGitOp<T>(repoPath: string, fn: () => Promise<T>): Promise<T> {
+  readSignal.getStore()?.throwIfAborted()
   if (gitShuttingDown) throw new Error('Lucid Git is shutting down. Git command was cancelled.')
   const entry = entryFor(repoPath)
   const start = Date.now()

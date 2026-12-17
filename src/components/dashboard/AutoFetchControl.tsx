@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '@/lib/visiblePolling'
 import React, { useEffect, useState } from 'react'
 import { ipc, AppSettings } from '@/ipc'
 import { getLastFetch, onFetchPerformed, formatFetchAgo } from '@/lib/fetchState'
@@ -46,7 +47,7 @@ export function AutoFetchControl({ repoPath, busy }: { repoPath: string; busy: S
   }), [repoPath])
 
   // Display tick only; AppShell owns the scheduler.
-  useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id) }, [])
+  useEffect(() => { return pollWhileVisible(() => setNow(Date.now()), 1000) }, [])
 
   const changeInterval = (value: number) => {
     if (!settings) return
