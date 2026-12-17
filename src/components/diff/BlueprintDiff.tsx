@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Maximize2, Minimize2, Link2, Focus, PanelRightClose, PanelRightOpen, Minus, Plus, RotateCcw, ChevronLeft, ChevronRight, ChevronDown, RefreshCw } from 'lucide-react'
 import { ipc, type UEProject, type BlueprintComparison, type BlueprintGraph, type BlueprintNode, type BlueprintRequest, type BlueprintSide } from '@/ipc'
-import { graphChanges, graphText, pairGraphs, wireChanges, type GraphChange, type NodeChange } from '@/lib/blueprintGraph'
+import { blueprintDisplayText, graphChanges, graphText, pairGraphs, wireChanges, type GraphChange, type NodeChange } from '@/lib/blueprintGraph'
 import { loadKlee, preloadKlee, type BlueprintCamera, type KleeCanvas } from '@/lib/blueprintKlee'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 import { BlueprintChoice } from './BlueprintChoice'
@@ -62,8 +62,9 @@ function Inspector({ change, node }: { change?: GraphChange; node?: BlueprintNod
     {change?.left && change.right && <div className="bp-value-pair"><span>Base</span><span>Selected revision</span></div>}
     {(node.pins.length > 0 || (change?.left?.pins.length ?? 0) > 0) && <div className="bp-pin-values">{Array.from(new Set([...(change?.left?.pins ?? []).map(p => p.id), ...node.pins.map(p => p.id)])).map(id => {
       const pin = node.pins.find(p => p.id === id), old = change?.left?.pins.find(p => p.id === id)
-      const value = (p: typeof pin) => p ? p.defaultValue || p.defaultText || (p.defaultObject !== 'None' ? p.defaultObject : '') || '—' : 'Absent'
-      return <div key={id}><span title={pin?.type.category ?? old?.type.category}>{pin?.name ?? old?.name} · {pin?.type.category ?? old?.type.category}</span>{change?.left && change.right && <span className="bp-old-value">{value(old)}</span>}<code>{value(pin)}</code>{(pin?.links.length || old?.links.length) ? <small>Connections: {change?.left && change.right ? `${(old?.links ?? []).map(l => `${l.nodeName ?? 'Unknown'}:${l.pin.slice(0,8)}`).join(', ') || 'None'} → ` : ''}{(pin?.links ?? []).map(l => `${l.nodeName ?? 'Unknown'}:${l.pin.slice(0,8)}`).join(', ') || 'None'}</small> : null}</div>
+      const savedPin = pin ?? old
+      const value = (p: typeof pin) => p ? p.defaultValue || blueprintDisplayText(p.defaultText) || p.defaultText || (p.defaultObject !== 'None' ? p.defaultObject : '') || '—' : 'Absent'
+      return <div key={id}><span title={savedPin?.name}>{blueprintDisplayText(savedPin?.friendlyName) || savedPin?.name} · {savedPin?.type.category}</span>{change?.left && change.right && <span className="bp-old-value">{value(old)}</span>}<code>{value(pin)}</code>{(pin?.links.length || old?.links.length) ? <small>Connections: {change?.left && change.right ? `${(old?.links ?? []).map(l => `${l.nodeName ?? 'Unknown'}:${l.pin.slice(0,8)}`).join(', ') || 'None'} → ` : ''}{(pin?.links ?? []).map(l => `${l.nodeName ?? 'Unknown'}:${l.pin.slice(0,8)}`).join(', ') || 'None'}</small> : null}</div>
     })}</div>}
     {change?.commentChanged && <div className="bp-comment-diff"><strong>Comment</strong><span>Base</span><pre>{change.left?.comment || '(empty)'}</pre><span>Selected revision</span><pre>{change.right?.comment || '(empty)'}</pre></div>}
     <details><summary>Saved properties</summary><pre>{JSON.stringify(node.properties, null, 2)}</pre></details>

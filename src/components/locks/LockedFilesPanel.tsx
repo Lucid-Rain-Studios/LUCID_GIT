@@ -121,6 +121,11 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     return groups
   }, [tab, filtered, teamLocks])
 
+  const visibleSelectableLocks = useMemo(() => tab === 'mine' ? selectableLocks
+    : ownerGroups.filter(group => expandedOwners.has(group.key))
+      .flatMap(group => group.locks.filter(lock => selectableLockIds.has(lock.id))),
+  [tab, selectableLocks, ownerGroups, expandedOwners, selectableLockIds])
+
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const isAnyUnlocking = unlocking !== null
@@ -160,18 +165,20 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     try { await loadLocks(repoPath) } finally { setRefreshing(false) }
   }, [repoPath, loadLocks])
 
-  const toggleLockSelection = (lock: Lock, index: number, options: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+  const toggleLockSelection = (lock: Lock, options: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
     const { shiftKey, ctrlKey, metaKey } = options
     const isToggle = ctrlKey || metaKey
+    const anchorId = lastSelectedIdRef.current
+    const anchorIndex = anchorId ? visibleSelectableLocks.findIndex(item => item.id === anchorId) : -1
+    const visibleIndex = visibleSelectableLocks.findIndex(item => item.id === lock.id)
+    if (visibleIndex < 0) return
     setSelectedLockIds(prev => {
       const next = new Set(prev)
-      const anchorId = lastSelectedIdRef.current
-      const anchorIndex = anchorId ? selectableLocks.findIndex(item => item.id === anchorId) : -1
 
       if (shiftKey && anchorIndex >= 0) {
-        const start = Math.min(anchorIndex, index)
-        const end = Math.max(anchorIndex, index)
-        const inRange = selectableLocks.slice(start, end + 1)
+        const start = Math.min(anchorIndex, visibleIndex)
+        const end = Math.max(anchorIndex, visibleIndex)
+        const inRange = visibleSelectableLocks.slice(start, end + 1)
         for (const item of inRange) next.add(item.id)
       } else if (isToggle) {
         if (next.has(lock.id)) next.delete(lock.id)
@@ -488,7 +495,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                 disableActions={isAnyUnlocking}
                 onSelect={(mods) => {
                   const index = selectableLocks.findIndex(item => item.id === lock.id)
-                  if (index >= 0) toggleLockSelection(lock, index, mods)
+                  if (index >= 0) toggleLockSelection(lock, mods)
                 }}
                 onCopyPath={doCopyPath}
                 onShowInExplorer={doShowInExplorer}
@@ -586,7 +593,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                           disableActions={isAnyUnlocking}
                           onSelect={(mods) => {
                             const index = selectableLocks.findIndex(item => item.id === lock.id)
-                            if (index >= 0) toggleLockSelection(lock, index, mods)
+                            if (index >= 0) toggleLockSelection(lock, mods)
                           }}
                           onCopyPath={doCopyPath}
                           onShowInExplorer={doShowInExplorer}

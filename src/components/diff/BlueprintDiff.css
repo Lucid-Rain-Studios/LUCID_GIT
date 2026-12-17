@@ -223,6 +223,7 @@
   font-size:11px}
 .bp-pin-values>div>span {
   flex-basis:100%;
+  overflow-wrap:anywhere;
   color:var(--lg-text-secondary)}
 .bp-pin-values code {
   font-family:var(--lg-font-mono);

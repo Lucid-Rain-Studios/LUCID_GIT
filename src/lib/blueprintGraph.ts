@@ -114,7 +114,22 @@ export function wireChanges(pair: GraphPair): WireChange[] {
     ...Array.from(right, ([id, category]) => ({ id, category, kind: 'added' as const })).filter(c => !left.has(c.id)),
     ...Array.from(right, ([id, category]) => ({ id, category, kind: 'modified' as const })).filter(c => left.has(c.id) && left.get(c.id) !== c.category)]
 }
-const quote = (value: string) => JSON.stringify(value).replace(/\\n/g, '\\n').replace(/\\r/g, '')
+const quote = (value: string) => JSON.stringify(value)
+const shortReferenceName = (path: string) => path.slice(Math.max(path.lastIndexOf('.'), path.lastIndexOf(':'), path.lastIndexOf('/')) + 1) || path
+
+export function blueprintDisplayText(text?: string): string | undefined {
+  if (!text?.startsWith('{"format":')) return text
+  // The reader preserves named FText format arguments as JSON. Expand simple placeholders for display.
+  try {
+    const { format, arguments: args } = JSON.parse(text)
+    if (typeof format !== 'string' || !args || typeof args !== 'object' || /[|`]/.test(format)) return undefined
+    const display = format.replace(/\{(\w+)\}/g, (placeholder, name) => typeof args[name] === 'string' ? args[name] : placeholder)
+    return /[{}]/.test(display) ? undefined : display
+  } catch {
+    return undefined
+  }
+}
+
 function unreal(value: unknown): string {
   if (typeof value === 'string') return quote(value)
   if (typeof value === 'boolean') return value ? 'True' : 'False'
@@ -123,19 +138,44 @@ function unreal(value: unknown): string {
 }
 export function graphText(graph: BlueprintGraph): string {
   return graph.nodes.map(n => {
-    const lines = [`Begin Object Class=${n.classPath} Name=${quote(n.name)}`, `NodePosX=${n.x}`, `NodePosY=${n.y}`, `NodeGuid=${n.id}`, 'AdvancedPinDisplay=Shown']
+    const lines = [`Begin Object Class=${n.classPath} Name=${quote(n.name)}`, `NodePosX=${n.x}`, `NodePosY=${n.y}`, `NodeGuid=${n.id}`]
+    const advanced = n.properties.AdvancedPinDisplay
+    if (advanced === 'Hidden' || advanced === 'Shown' || n.pins.some(pin => pin.flags & 16)) {
+      lines.push(`AdvancedPinDisplay=${advanced === 'Hidden' ? 'Hidden' : 'Shown'}`)
+    }
     for (const [key, value] of Object.entries(n.properties)) {
       if (['NodePosX','NodePosY','NodeGuid','AdvancedPinDisplay'].includes(key)) continue
       // Unreal gates its compiler banner on this flag; Klee only checks severity.
       // Keep inactive saved metadata in the inspector, but out of the canvas.
       if ((key === 'ErrorType' || key === 'ErrorMsg') && n.properties.bHasCompilerMessage !== true) continue
+      if (key === 'MacroGraphReference' && value && typeof value === 'object' && 'MacroGraph' in value && typeof value.MacroGraph === 'string') {
+        // The reader joins Unreal outers with dots, while Klee expects a colon before the macro name.
+        lines.push(`${key}=${unreal({ ...value, MacroGraph: shortReferenceName(value.MacroGraph) })}`)
+        continue
+      }
       lines.push(`${key}=${unreal(value)}`)
     }
     for (const p of n.pins) {
       const category = p.type.category === 'real' ? p.type.subcategory || 'double' : p.type.category
-      const fields = [`PinId=${p.id}`, `PinName=${quote(p.name)}`, `Direction=${quote(p.direction === 'output' ? 'EGPD_Output' : 'EGPD_Input')}`, `PinType.PinCategory=${quote(category)}`, `PinType.PinSubCategory=${quote(p.type.subcategory)}`, `PinType.PinSubCategoryObject=${quote(p.type.object)}`, `PinType.ContainerType=${p.type.container}`, `DefaultValue=${quote(p.defaultValue || p.defaultText)}`, `bHidden=${p.flags & 1 ? 'True' : 'False'}`, `bAdvancedView=False`]
-      if (p.friendlyName) fields.push(`PinFriendlyName=${quote(p.friendlyName)}`)
-      if (p.defaultObject !== 'None') fields.push(`DefaultObject=${quote(p.defaultObject)}`)
+      const fields = [`PinId=${p.id}`, `PinName=${quote(p.name)}`, `Direction=${quote(p.direction === 'output' ? 'EGPD_Output' : 'EGPD_Input')}`,
+        `PinType.PinCategory=${quote(category)}`, `PinType.PinSubCategory=${quote(p.type.subcategory ?? '')}`, `PinType.ContainerType=${p.type.container ?? 'None'}`]
+      if (p.type.object && p.type.object !== 'None') {
+        const kind = category === 'struct' ? 'ScriptStruct' : category === 'byte' ? 'Enum' : 'Class'
+        fields.push(`PinType.PinSubCategoryObject=${kind}'${quote(p.type.object)}'`)
+      }
+      const mapValue = p.type.valueType
+      if (mapValue && typeof mapValue === 'object' && 'category' in mapValue && typeof mapValue.category === 'string') {
+        fields.push(`PinType.PinValueType=(TerminalCategory=${quote(mapValue.category)})`)
+      }
+      if (p.type.reference === true) fields.push('PinType.bIsReference=True')
+      if (p.flags & 1) fields.push('bHidden=True')
+      if (p.flags & 8) fields.push('bDefaultValueIsIgnored=True')
+      if (p.flags & 16) fields.push('bAdvancedView=True')
+      const defaultValue = p.defaultValue || blueprintDisplayText(p.defaultText)
+      if (defaultValue) fields.push(`DefaultValue=${quote(defaultValue)}`)
+      const friendlyName = blueprintDisplayText(p.friendlyName)
+      if (friendlyName) fields.push(`PinFriendlyName=${quote(friendlyName)}`)
+      if (p.defaultObject && p.defaultObject !== 'None') fields.push(`DefaultObject=${quote(shortReferenceName(p.defaultObject).replace(/_C$/, ''))}`)
       const links = p.links.filter(l => l.nodeName).map(l => `${l.nodeName} ${l.pin},`).join('')
       if (links) fields.push(`LinkedTo=(${links})`)
       lines.push(`CustomProperties Pin (${fields.join(',')},)`)

@@ -11,7 +11,25 @@ async function main() {
         // Upstream uses webpack preprocessing for these blocks. Leaving them in
         // draws debug layout boxes over every control in an esbuild bundle.
         let contents = fs.readFileSync(args.path, 'utf8').replace(/\/\/\/ #if DEBUG_UI[\s\S]*?\/\/\/ #endif/g, '')
-        if (args.path.endsWith('pin.control.ts')) contents = contents.replace("canvas.font('12px sans-serif')", 'canvas.font(Constants.NODE_FONT)').replace('.fillStyle("#eee")', '.fillStyle(Constants.NODE_TEXT_COLOR)')
+        if (args.path.endsWith('pin.control.ts')) {
+          contents = contents.replace("canvas.font('12px sans-serif')", 'canvas.font(Constants.NODE_FONT)').replace('.fillStyle("#eee")', '.fillStyle(Constants.NODE_TEXT_COLOR)')
+            .replace(/\r?\n        if \(this\._pinProperty\.formattedName\) \{\s+const textX = this\.setupTextDrawing\(canvas\);\s+canvas\.fillText\(this\._pinProperty\.formattedName, textX, 4\);\s+\}(?=\r?\n)/, '')
+        }
+        if (args.path.endsWith('text-box.control.ts')) contents = contents.replace('this.app.canvas.getContext().measureText', 'this.app.canvas.font(Constants.NODE_FONT).getContext().measureText')
+        // The preview serializer uses JSON quoting for saved pin names and values.
+        if (args.path.endsWith('pin-property.parser.ts')) {
+          contents = contents.replaceAll(String.raw`"[^"]*"`, String.raw`"(?:[^"\\]|\\.)*"`)
+            .replace(`name = value.replace(/"/g, '');`, 'name = BlueprintParserUtils.parseString(value);')
+        }
+        if (args.path.endsWith('blueprint-parser-utils.ts')) {
+          contents = contents.replace('static parseString(value: string): string {', `static parseString(value: string): string {
+        if (value.startsWith('"')) {
+            try { return JSON.parse(value); } catch { /* Unreal literals use other quoting forms. */ }
+        }`)
+        }
+        if (args.path.endsWith('comment-node.parser.ts')) {
+          contents = contents.replace(`node.title = value.replace(/"/g, '');`, 'node.title = BlueprintParserUtils.parseString(value);')
+        }
         return { contents, loader: 'ts' }
       })
     }}] })

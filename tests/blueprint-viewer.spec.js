@@ -332,6 +332,136 @@ test('real Klee canvas renders, pans, inspects and expands read-only without bro
 })
 
 
+test('Klee sizes macro nodes using the short name from saved graph references', async ({ page }) => {
+  const { graphText } = require('./renderer-harness').component('src/lib/blueprintGraph.ts').exports
+  const node = macroGraph => ({
+    classPath: '/Script/BlueprintGraph.K2Node_MacroInstance', name: 'K2Node_MacroInstance_0',
+    id: 'A'.repeat(32), x: 0, y: 0, properties: { MacroGraphReference: { MacroGraph: macroGraph } }, pins: [],
+  })
+  const paths = [
+    'IsValid',
+    '/Engine/EditorBlueprintResources/StandardMacros.StandardMacros.IsValid',
+    '/Engine/EditorBlueprintResources/StandardMacros.StandardMacros:IsValid',
+  ]
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', req.url === '/' ? 'text/html' : 'text/javascript')
+    res.end(req.url === '/' ? '<canvas style="width:600px;height:400px"></canvas>' : fs.readFileSync(path.join(root, 'public/blueprint/klee.js')))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    const results = await page.evaluate(async texts => {
+      const { createKleeCanvas } = await import('/klee.js')
+      const original = CanvasRenderingContext2D.prototype.fillText
+      let labels = []
+      CanvasRenderingContext2D.prototype.fillText = function(label, ...args) { labels.push(label); return original.call(this, label, ...args) }
+      try {
+        const results = []
+        for (const text of texts) {
+          labels = []
+          const canvas = createKleeCanvas(document.querySelector('canvas'), text)
+          try {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            results.push({ labels, width: canvas.bounds().width })
+          } finally { canvas.destroy() }
+        }
+        return results
+      } finally { CanvasRenderingContext2D.prototype.fillText = original }
+    }, paths.map(path => graphText({ nodes: [node(path)] })))
+    expect(results[0].labels).toContain('Is Valid')
+    expect(results[0].width).toBeGreaterThan(0)
+    expect(results).toEqual(paths.map(() => results[0]))
+  } finally { await page.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('Klee respects saved pin visibility and keeps crowded node text compact', async ({ page }) => {
+  const { graphText } = require('./renderer-harness').component('src/lib/blueprintGraph.ts').exports
+  const pin = (id, name, fields = {}) => ({
+    id: id.repeat(32), name, type: { category: 'string' }, defaultValue: '', links: [], ...fields,
+  })
+  const node = (id, kind, x, y, properties, pins = []) => ({
+    id: id.repeat(32), name: `${kind}_99`, classPath: `/Script/${kind === 'EdGraphNode_Comment' ? 'UnrealEd' : 'BlueprintGraph'}.${kind}`,
+    x, y, properties, pins,
+  })
+  const long = 'a long value '.repeat(30)
+  const functionNode = node('A', 'K2Node_CallFunction', 0, 0, {
+    FunctionReference: { MemberName: 'Format_Preview' }, AdvancedPinDisplay: 'Hidden',
+  }, [
+    pin('1', 'AdvancedOnly', { flags: 16 }),
+    pin('2', 'ConnectedAdvanced', { flags: 16, links: [{ nodeName: 'K2Node_CustomEvent_99', pin: '8'.repeat(32) }] }),
+    pin('3', 'ActionValue_X', {
+      friendlyName: JSON.stringify({ format: '{PinDisplayName} {ProtoPinDisplayName}', arguments: { PinDisplayName: 'Action Value', ProtoPinDisplayName: 'X' } }),
+      defaultText: JSON.stringify({ format: 'Hello, "{Name}"', arguments: { Name: 'Blueprint' } }),
+    }),
+    pin('4', 'LongInput', { friendlyName: `Pin ${long}`, defaultValue: `Default ${long}` }),
+    pin('5', 'IgnoredInput', { flags: 8, defaultValue: 'Never draw this' }),
+    pin('6', 'Asset', { defaultObject: '/Game/Folder/Package.Container.SavedAsset_C' }),
+    pin('7', 'Settings', { flags: 1 }),
+    pin('D', 'Position', { type: { category: 'struct', object: '/Script/CoreUObject.Vector' }, defaultValue: '1,2,3' }),
+    pin('E', 'ItemData', { type: { category: 'struct', object: '/Game/Structs/ItemData.ItemData' }, defaultValue: `(Description=${long},Count=2)` }),
+  ])
+  const customEvent = node('B', 'K2Node_CustomEvent', 0, -82, { CustomFunctionName: 'Refresh_Preview' }, [
+    pin('8', 'ReturnValue', { direction: 'output', links: [{ nodeName: functionNode.name, pin: '2'.repeat(32) }] }),
+  ])
+  const fallback = node('C', 'K2Node_UnrecognizedWidget', 420, 80, {}, [
+    pin('9', 'OnAccepted', { direction: 'output', type: { category: 'exec' } }),
+    pin('0', 'OnRejected', { direction: 'output', type: { category: 'exec' } }),
+  ])
+  const comment = node('D', 'EdGraphNode_Comment', -20, -120, { NodeWidth: 520, NodeHeight: 370, NodeComment: `Comment "notes"\n${long}` })
+  const nodes = [functionNode, customEvent, fallback, comment]
+  const shown = { ...functionNode, properties: { ...functionNode.properties, AdvancedPinDisplay: 'Shown' } }
+  await page.route('http://blueprint.test/**', route => route.request().url().endsWith('/klee.js')
+    ? route.fulfill({ path: path.join(root, 'public/blueprint/klee.js'), contentType: 'text/javascript' })
+    : route.fulfill({ body: '<canvas style="width:600px;height:400px"></canvas>', contentType: 'text/html' }))
+  await page.goto('http://blueprint.test/')
+  const result = await page.evaluate(async ({ hiddenText, shownText, id }) => {
+    const { createKleeCanvas } = await import('/klee.js')
+    const context = CanvasRenderingContext2D.prototype
+    const { fillText, clearRect, strokeRect } = context
+    const nextDraw = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    let labels = []
+    context.fillText = function(label, ...args) { labels.push(label); return fillText.call(this, label, ...args) }
+    context.clearRect = function(...args) { labels = []; return clearRect.apply(this, args) }
+    context.strokeRect = function(...args) {
+      if (args[0] === -3 && args[1] === -3 && this.strokeStyle === '#f5a623') labels.push('modified-outline')
+      return strokeRect.apply(this, args)
+    }
+    try {
+      const element = document.querySelector('canvas')
+      const camera = { x: 200, y: 50, zoom: 1 }
+      window.preview = createKleeCanvas(element, hiddenText, { camera, changes: { [id]: 'modified' }, onSelect: value => { window.selectedNode = value } })
+      await nextDraw()
+      const hidden = labels
+      labels = []
+      window.preview.setCamera({ ...camera, zoom: .35 })
+      await nextDraw()
+      const zoomedOut = labels
+      window.preview.destroy()
+      labels = []
+      window.preview = createKleeCanvas(element, shownText, { camera, onSelect: value => { window.selectedNode = value } })
+      await nextDraw()
+      return { hidden, shown: labels, zoomedOut }
+    } finally { Object.assign(context, { fillText, clearRect, strokeRect }) }
+  }, { hiddenText: graphText({ nodes }), shownText: graphText({ nodes: [shown, ...nodes.slice(1)] }), id: functionNode.id })
+  expect(result.hidden).toEqual(expect.arrayContaining(['Format Preview', 'Refresh Preview', 'Unrecognized Widget', 'Connected Advanced', 'Action Value X', 'Hello, "Blueprint"', 'SavedAsset']))
+  expect(result.hidden).toEqual(expect.arrayContaining(['X', 'Y', 'Z', '1.0', '2.0', '3.0']))
+  expect(result.hidden).not.toContain('Advanced Only')
+  expect(result.hidden).not.toContain('Never draw this')
+  expect(result.shown).toContain('Advanced Only')
+  expect(result.hidden.filter(text => text === 'On Accepted')).toHaveLength(1)
+  for (const prefix of ['Pin ', 'Default ', 'Comment "notes" a long', 'Description=']) {
+    expect(result.hidden.find(label => label.startsWith(prefix)), `Truncated label starting with ${prefix}`).toMatch(/…$/)
+  }
+  expect(result.hidden.indexOf('~ Modified')).toBeGreaterThanOrEqual(0)
+  expect(result.hidden.indexOf('~ Modified')).toBeLessThan(result.hidden.indexOf('Refresh Preview'))
+  expect(result.hidden.indexOf('modified-outline')).toBeGreaterThan(result.hidden.indexOf('Format Preview'))
+  expect(result.hidden.indexOf('modified-outline')).toBeLessThan(result.hidden.indexOf('Refresh Preview'))
+  expect(result.zoomedOut).not.toContain('~ Modified')
+  expect(result.zoomedOut).toContain('modified-outline')
+  await page.locator('canvas').click({ position: { x: 115, y: 165 } })
+  expect(await page.evaluate(() => window.selectedNode)).toBe(functionNode.id)
+})
+
 test('Klee draws compiler errors only for an active saved compiler message', async ({ page }) => {
   const { graphText } = require('./renderer-harness').component('src/lib/blueprintGraph.ts').exports
   const server = http.createServer((req, res) => {
@@ -694,6 +824,14 @@ test('embedded graph review keeps one header and maximizes usable canvas space',
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const errors=[];page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript(() => {
+    window.blueprintLabels = new Set()
+    const drawText = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function(label, ...args) {
+      window.blueprintLabels.add(label)
+      return drawText.call(this, label, ...args)
+    }
+  })
   try {
     await page.setViewportSize({width:1280,height:900});await page.goto(`http://127.0.0.1:${server.address().port}`)
     await page.getByRole('button',{name:'Preview',exact:true}).click()
@@ -706,6 +844,8 @@ test('embedded graph review keeps one header and maximizes usable canvas space',
     await expect(page.locator('.bp-pane header').last()).toContainText('Selected · bbbbbbb')
     await expect(page.getByRole('combobox',{name:'Unreal asset',exact:true})).toHaveCount(1)
     await expect.poll(()=>page.locator('.bp-pane canvas').first().evaluate(c=>c.height)).toBeGreaterThan(500)
+    await expect.poll(() => page.evaluate(() => window.blueprintLabels.has('Action Value X') && window.blueprintLabels.has('Axis Y'))).toBe(true)
+    expect(await page.evaluate(() => [...window.blueprintLabels].some(label => label.startsWith('{"format"')))).toBe(false)
     await page.screenshot({path:testInfo.outputPath('compact-blueprint.png')})
     await page.getByRole('button',{name:'Toggle node inspector'}).click()
     await expect(page.locator('.bp-sidebar')).toBeVisible()

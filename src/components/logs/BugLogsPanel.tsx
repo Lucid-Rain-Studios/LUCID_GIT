@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ipc } from '@/ipc'
 
 export function BugLogsPanel() {
+  const [sessionCount, setSessionCount] = useState(1)
   const [logText,    setLogText]    = useState<string>('')
   const [suggestion, setSuggestion] = useState<string | null>(null)
   const [loading,    setLoading]    = useState(true)
@@ -16,9 +17,10 @@ export function BugLogsPanel() {
     setLoading(true)
     setSavedPath(null)
     setFeedback(null)
+    setLogText('')
     try {
       const [text, hint] = await Promise.all([
-        ipc.logGetText(),
+        ipc.logGetText(sessionCount),
         ipc.logGetSuggestion(),
       ])
       setLogText(text)
@@ -34,7 +36,7 @@ export function BugLogsPanel() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [sessionCount])
 
   useEffect(() => { load() }, [load])
 
@@ -70,7 +72,7 @@ export function BugLogsPanel() {
     setSaving(true)
     setSavedPath(null)
     try {
-      const p = await ipc.logSaveDialog()
+      const p = await ipc.logSaveDialog(sessionCount)
       if (p) setSavedPath(p)
     } finally {
       setSaving(false)
@@ -94,9 +96,24 @@ export function BugLogsPanel() {
         <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--lg-text-primary)', flex: 1 }}>
           Bug Logs
         </span>
-        <span style={{ fontSize: 10, color: 'var(--lg-text-secondary)', opacity: 0.5 }}>
-          Last 5 sessions
-        </span>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--lg-text-secondary)' }}>
+          Show logs for
+          <select
+            aria-label="Number of log sessions"
+            value={sessionCount}
+            disabled={loading || saving || clearing || copying}
+            onChange={e => {
+              setLoading(true)
+              setSessionCount(Number(e.target.value))
+            }}
+            style={{ height: 26, padding: '0 6px', background: 'var(--lg-bg-secondary)',
+              color: 'var(--lg-text-primary)', border: '1px solid var(--lg-border)', borderRadius: 5, fontSize: 11 }}
+          >
+            {[1, 2, 3, 4, 5].map(count => (
+              <option key={count} value={count}>{count === 1 ? '1 session' : `${count} sessions`}</option>
+            ))}
+          </select>
+        </label>
         <button
           onClick={load}
           disabled={loading || clearing}

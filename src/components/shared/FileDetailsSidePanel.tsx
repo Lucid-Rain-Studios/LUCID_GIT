@@ -166,9 +166,10 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath: string; filePath: string; hash: string; remoteUrl?: string | null }) {
+export function FileDetails({ repoPath, filePath, hash, remoteUrl = null, historyOnly = false }: { repoPath: string; filePath: string; hash: string; remoteUrl?: string | null; historyOnly?: boolean }) {
   const [history, setHistory] = useState<CommitEntry[]>([])
   const [histLoading, setHistLoading] = useState(true)
+  const [histError, setHistError] = useState<string | null>(null)
   const [metadata, setMetadata] = useState<Record<string, string>>({})
   const [sizeBytes, setSizeBytes] = useState<number | null>(null)
   const [ctxMenu, setCtxMenu] = useState<{ commit: CommitEntry; x: number; y: number } | null>(null)
@@ -176,9 +177,10 @@ function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath:
 
   const loadHistory = React.useCallback(() => {
     setHistLoading(true)
+    setHistError(null)
     return ipc.gitFileLog(repoPath, filePath, 12)
       .then(setHistory)
-      .catch(() => setHistory([]))
+      .catch(error => { setHistory([]); setHistError(String(error)) })
       .finally(() => setHistLoading(false))
   }, [repoPath, filePath])
 
@@ -188,6 +190,7 @@ function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath:
     setSizeBytes(null)
     loadHistory()
 
+    if (historyOnly) return
     ipc.assetExtractMetadata(repoPath, filePath, hash)
       .then(meta => {
         setMetadata(meta)
@@ -195,7 +198,7 @@ function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath:
         if (Number.isFinite(parsedSize)) setSizeBytes(parsedSize)
       })
       .catch(() => {})
-  }, [repoPath, filePath, hash, loadHistory])
+  }, [repoPath, filePath, hash, loadHistory, historyOnly])
 
   const fileName = filePath.split(/[/\\]/).pop() ?? filePath
   const ext = (filePath.split('.').pop() ?? '').toLowerCase()
@@ -211,10 +214,10 @@ function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath:
         <FilePathText path={filePath} style={{ display: 'block', marginTop: 5, fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#3a4260' }} />
       </div>
 
-      <DetailRow label="Type" value={assetClass ?? (ext ? `.${ext}` : 'File')} />
+      {!historyOnly && <><DetailRow label="Type" value={assetClass ?? (ext ? `.${ext}` : 'File')} />
       <DetailRow label="Size" value={formatBytes(sizeBytes)} />
       <DetailRow label="Revision" value={hash} />
-      {latest && <DetailRow label="Last Edit" value={`${latest.author} - ${timeAgo(latest.timestamp)}`} />}
+      {latest && <DetailRow label="Last Edit" value={`${latest.author} - ${timeAgo(latest.timestamp)}`} />}</>}
 
       <div style={{
         display: 'flex', alignItems: 'center', height: 30, paddingLeft: 12, paddingRight: 10,
@@ -227,6 +230,11 @@ function FileDetails({ repoPath, filePath, hash, remoteUrl = null }: { repoPath:
 
       {histLoading ? (
         <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040' }}>Loading...</div>
+      ) : histError ? (
+        <div role="alert" className="p-3 text-lg-text-primary">
+          Could not load file history: {histError}
+          <button className="lg-toolbar-control ml-2" onClick={loadHistory}>Retry history</button>
+        </div>
       ) : history.length === 0 ? (
         <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#2a3040' }}>No history available</div>
       ) : history.map((c, i) => {

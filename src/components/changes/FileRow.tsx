@@ -11,6 +11,7 @@ import { AppCheckbox } from '@/components/ui/AppCheckbox'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { AppRightSelectionItem, AppRightSelectionOptions, AppRightSelectionSeparator } from '@/components/ui/AppRightSelectionOptions'
 import { HunkStagingDialog } from './HunkStagingDialog'
+import { FileHistoryDialog } from '@/components/shared/FileHistoryDialog'
 
 interface FileRowProps {
   file: FileStatus
@@ -80,6 +81,7 @@ export function FileRow({
   const [ctx, setCtx]   = useState<{ x: number; y: number } | null>(null)
   const ctxRef = useRef<HTMLDivElement>(null)
   const [hunkMode, setHunkMode] = useState<'stage' | 'unstage' | null>(null)
+  const [showHistory, setShowHistory] = useState(false)
   // Hunk-level staging makes sense only for tracked text files with content
   // changes. Untracked, deleted, renamed, or binary changes have no hunks to
   // pick from.
@@ -99,7 +101,7 @@ export function FileRow({
     try {
       if (file.staged) await ipc.unstage(repoPath, [file.path])
       else             await ipc.stage(repoPath, [file.path])
-    } catch { /* a failure usually means the file changed on disk */ }
+    } catch (e) { await dialog.alert({ title: 'Could not change staging', message: String(e) }) }
     finally { onRefresh() }
   }
 
@@ -241,7 +243,13 @@ export function FileRow({
       {ctx && (
         <AppRightSelectionOptions x={ctx.x} y={ctx.y} minWidth={200} menuRef={ctxRef}>
           <BlueprintFileAction repoPath={repoPath} filePath={file.path} revision={file.staged ? 'INDEX' : 'WORKING'} onClose={close} />
-          <AppRightSelectionItem label={checked ? 'Unstage' : 'Stage'} onClick={() => { close(); (onToggleCheckbox ?? toggleStage)() }} />
+          <AppRightSelectionItem
+            label={onToggleCheckbox ? (checked ? 'Deselect for commit' : 'Select for commit') : (file.staged ? 'Unstage whole file' : 'Stage whole file')}
+            disabled={isLockedByOther}
+            title={isLockedByOther ? `Locked by ${lock!.owner.name}` : undefined}
+            onClick={() => { close(); (onToggleCheckbox ?? toggleStage)() }}
+          />
+          <AppRightSelectionItem label="File history" onClick={() => { close(); setShowHistory(true) }} />
           <AppRightSelectionItem label={isUntracked ? 'Delete file…' : 'Discard changes…'} onClick={doDiscard} danger />
           {canStageHunks && (
             <AppRightSelectionItem
@@ -282,6 +290,8 @@ export function FileRow({
           </>}
         </AppRightSelectionOptions>
       )}
+
+      {showHistory && <FileHistoryDialog key={`${repoPath}|${file.path}`} repoPath={repoPath} filePath={file.path} onClose={() => setShowHistory(false)} />}
 
       {hunkMode && (
         <HunkStagingDialog

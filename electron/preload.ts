@@ -463,14 +463,14 @@ const api = {
     ipcRenderer.invoke(CHANNELS.SEARCH_REPO, repoPath, query),
 
   // ── Bug logs ──────────────────────────────────────────────────────────────
-  logGetText: () =>
-    ipcRenderer.invoke(CHANNELS.LOG_GET_TEXT),
+  logGetText: (sessionCount = 1) =>
+    ipcRenderer.invoke(CHANNELS.LOG_GET_TEXT, sessionCount),
   logClear: () =>
     ipcRenderer.invoke(CHANNELS.LOG_CLEAR),
   logGetSuggestion: () =>
     ipcRenderer.invoke(CHANNELS.LOG_GET_SUGGESTION),
-  logSaveDialog: () =>
-    ipcRenderer.invoke(CHANNELS.LOG_SAVE_DIALOG),
+  logSaveDialog: (sessionCount = 1) =>
+    ipcRenderer.invoke(CHANNELS.LOG_SAVE_DIALOG, sessionCount),
   logRendererEvent: (source: string, message: string, detail?: unknown) =>
     ipcRenderer.invoke(CHANNELS.LOG_RENDERER_EVENT, source, message, detail),
 

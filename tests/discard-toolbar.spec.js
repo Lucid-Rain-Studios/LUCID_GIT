@@ -19,7 +19,7 @@ function harness(files, ipc, options = {}) {
     } }) },
     '@/stores/repoStore': { useRepoStore: store({ error: null }) },
   }, { alert: error => errors.push(error) })
-  const props = { files, repoPath: options.repo || 'repo', locks: options.locks || files.map(file => ({ path: file.path, owner: { login: 'me' } })), currentUserName: null, onRefresh() {} }
+  const props = { files, repoPath: options.repo || 'repo', locks: options.locks || files.map(file => ({ path: file.path, owner: { login: 'me' } })), currentUserName: null, onSelect() {}, onRefresh() {} }
   if (options.timeline) Object.assign(props, {
     deferredStagePaths: new Set(), onToggleDeferredStagePath() {}, onSetDeferredStagePaths() {},
   })
@@ -36,6 +36,69 @@ const select = tree => {
   const dropdown = find(tree, node => node.type?.name === 'DiscardDropdown')
   return dropdown && { props: { ...dropdown.props, onChange: event => dropdown.props.onDiscard(event.target.value) } }
 }
+const clickRow = (h, filePath, modifiers = {}) => find(h.render(), node => node.props?.file?.path === filePath && node.props?.onSelect)
+  .props.onSelect({ preventDefault() {}, ...modifiers })
+const discardSelected = h => find(h.render(), node => node.props?.label === 'Discard selected')
+
+test('Timeline range discard includes staged files and additions, preserves selection and locks on failure', async () => {
+  const calls = []
+  let fail = true
+  const h = harness(files, {
+    unstage: async (...args) => calls.push(['unstage', ...args]),
+    discard: async (...args) => { calls.push(['discard', ...args]); if (fail) throw Error('open file') },
+  }, { timeline: true })
+  clickRow(h, changed.path)
+  clickRow(h, added.path, { shiftKey: true })
+  await discardSelected(h).props.onClick()
+  expect(h.confirmations[0].message).toContain('3 selected files')
+  expect(h.confirmations[0].detail).toContain('deleted from disk')
+  expect(h.unlocked).toEqual([])
+  expect(discardSelected(h)).toBeTruthy()
+  fail = false
+  await discardSelected(h).props.onClick()
+  expect(calls.slice(-3)).toEqual([
+    ['unstage', 'repo', ['staged.txt']],
+    ['discard', 'repo', ['changed.txt'], false],
+    ['discard', 'repo', ['staged.txt', 'added.txt'], true],
+  ])
+  expect(h.unlocked).toEqual(files.map(file => file.path))
+  expect(discardSelected(h)).toBeNull()
+})
+
+test('selected discard cancellation preserves selection and never calls Git', async () => {
+  const h = harness(files, { discard: async () => { throw Error('must not run') } }, { timeline: true, confirm: false })
+  clickRow(h, changed.path)
+  clickRow(h, staged.path, { shiftKey: true })
+  await discardSelected(h).props.onClick()
+  expect(h.errors).toEqual([])
+  expect(h.unlocked).toEqual([])
+  expect(discardSelected(h)).toBeTruthy()
+})
+
+test('selected Timeline discard restores renamed files and preserves unselected staging with real Git', async () => {
+  const repo = tmpDir('discard-selected-')
+  git(repo, 'init', '-q'); git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@example.com')
+  fs.writeFileSync(path.join(repo, 'original.txt'), 'original')
+  fs.writeFileSync(path.join(repo, 'changed.txt'), 'committed')
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base')
+  git(repo, 'mv', 'original.txt', 'renamed.txt')
+  fs.writeFileSync(path.join(repo, 'changed.txt'), 'staged edit'); git(repo, 'add', 'changed.txt')
+  fs.writeFileSync(path.join(repo, 'added.txt'), 'selected addition'); git(repo, 'add', 'added.txt')
+  fs.writeFileSync(path.join(repo, 'keep.txt'), 'keep staged'); git(repo, 'add', 'keep.txt')
+  const statuses = await gitService.status(repo)
+  const h = harness(statuses, {
+    discard: (...args) => gitService.discard(...args), unstage: (...args) => gitService.unstage(...args),
+  }, { repo, timeline: true })
+  for (const filePath of ['renamed.txt', 'changed.txt', 'added.txt']) clickRow(h, filePath, { ctrlKey: true })
+  await discardSelected(h).props.onClick()
+  expect(h.errors).toEqual([])
+  expect(fs.readFileSync(path.join(repo, 'original.txt'), 'utf8')).toBe('original')
+  expect(fs.readFileSync(path.join(repo, 'changed.txt'), 'utf8')).toBe('committed')
+  expect(fs.existsSync(path.join(repo, 'renamed.txt'))).toBe(false)
+  expect(fs.existsSync(path.join(repo, 'added.txt'))).toBe(false)
+  expect(git(repo, 'show', ':keep.txt')).toBe('keep staged')
+  expect(git(repo, 'status', '--porcelain').trim()).toBe('A  keep.txt')
+})
 
 test.afterAll(cleanup)
 

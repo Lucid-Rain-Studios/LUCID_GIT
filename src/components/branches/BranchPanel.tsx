@@ -692,6 +692,8 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={e => e.stopPropagation()}
         >
+          <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => { void navigator.clipboard.writeText(ctxMenu.branch.name); setCtxMenu(null) }}>Copy branch name</button>
+          <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary disabled:opacity-40" disabled={ctxMenu.branch.current || Boolean(busy)} onClick={() => { if (ctxMenu.branch.isRemote) doCheckoutRemote(ctxMenu.branch); else doCheckoutLocal(ctxMenu.branch) }}>Switch to branch</button>
           <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => { setSelectedBranchName(ctxMenu.branch.name); setCtxMenu(null) }}>Compare to branch</button>
           {!ctxMenu.branch.current && (
             <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => { onMergePreview(ctxMenu.branch.name); setCtxMenu(null) }}>Merge into current branch…</button>

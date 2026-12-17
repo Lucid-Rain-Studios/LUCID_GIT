@@ -256,11 +256,13 @@ class LogService {
     } catch { /* best effort */ }
   }
 
-  getFormattedText(): string {
+  getFormattedText(sessionCount?: number): string {
     const all: LogSession[] = [...this.pastSessions]
     if (this.current) all.push(this.current)
     if (all.length === 0) return '(no sessions recorded)'
-    return all.map(s => this.formatSession(s)).join('\n\n')
+    const count = sessionCount === undefined ? all.length
+      : Number.isFinite(sessionCount) ? Math.max(1, Math.min(MAX_SESSIONS, Math.floor(sessionCount))) : 1
+    return all.slice(-count).map(s => this.formatSession(s)).join('\n\n')
   }
 
   private formatSession(s: LogSession): string {
@@ -346,8 +348,8 @@ class LogService {
 
   // ── File save ─────────────────────────────────────────────────────────────────
 
-  saveToFile(filePath: string): void {
-    fs.writeFileSync(filePath, this.getFormattedText(), 'utf8')
+  saveToFile(filePath: string, sessionCount?: number): void {
+    fs.writeFileSync(filePath, this.getFormattedText(sessionCount), 'utf8')
   }
 }
 

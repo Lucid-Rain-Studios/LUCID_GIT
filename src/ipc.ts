@@ -980,11 +980,11 @@ export interface LucidGitAPI {
   searchRepo: (repoPath: string, query: string) => Promise<RepoSearchResult>
 
   // Bug logs
-  logGetText: () => Promise<string>
+  logGetText: (sessionCount?: number) => Promise<string>
   /** Resolves to the path of the backup holding the cleared logs, or null when there was nothing to keep. */
   logClear: () => Promise<string | null | void>
   logGetSuggestion: () => Promise<string | null>
-  logSaveDialog: () => Promise<string | null>
+  logSaveDialog: (sessionCount?: number) => Promise<string | null>
   logRendererEvent: (source: string, message: string, detail?: unknown) => Promise<void>
 
   // Window controls (frameless)

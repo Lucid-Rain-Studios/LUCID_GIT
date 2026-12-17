@@ -1400,8 +1400,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   )
 
   // ── Bug logs ─────────────────────────────────────────────────────────────────
-  handle(CHANNELS.LOG_GET_TEXT, () =>
-    logService.getFormattedText()
+  handle(CHANNELS.LOG_GET_TEXT, (_event, sessionCount = 1) =>
+    logService.getFormattedText(typeof sessionCount === 'number' ? sessionCount : 1)
   )
   handle(CHANNELS.LOG_CLEAR, () => logService.clear())
 
@@ -1409,7 +1409,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     logService.getSuggestion()
   )
 
-  handle(CHANNELS.LOG_SAVE_DIALOG, async (event) => {
+  handle(CHANNELS.LOG_SAVE_DIALOG, async (event, sessionCount = 1) => {
     const win     = BrowserWindow.fromWebContents(event.sender)
     const dateStr = new Date().toISOString().slice(0, 10)
     const result  = await dialog.showSaveDialog(win ?? BrowserWindow.getFocusedWindow()!, {
@@ -1418,7 +1418,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       filters:     [{ name: 'Text Files', extensions: ['txt'] }],
     })
     if (result.canceled || !result.filePath) return null
-    logService.saveToFile(result.filePath)
+    logService.saveToFile(result.filePath, typeof sessionCount === 'number' ? sessionCount : 1)
     logService.info('app', `Log saved to: ${result.filePath}`)
     return result.filePath
   })

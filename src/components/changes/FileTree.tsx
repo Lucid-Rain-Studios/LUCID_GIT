@@ -274,8 +274,28 @@ export function FileTree({
   // Stable key per file row (staged and unstaged can have the same path)
   const pathKey = (file: FileStatus) => `${file.staged ? 's' : 'u'}:${file.path}`
 
-  // Flat ordered list for range selection (staged first, then unstaged)
-  const allFlatFiles = useMemo(() => [...staged, ...unstaged], [staged, unstaged])
+  const tree = useMemo(() => treeMode ? buildTree(isDeferredStaging ? staged : files) : null,
+    [treeMode, files, staged, isDeferredStaging])
+  const treeRows = useMemo(() => tree ? flattenTree(tree, 0, collapsedFolders) : [], [tree, collapsedFolders])
+  const allFlatFiles = useMemo(() => treeMode
+    ? treeRows.flatMap(row => row.type === 'file' ? [row.file] : [])
+    : [...staged, ...unstaged], [treeMode, treeRows, staged, unstaged])
+
+  useEffect(() => {
+    setMultiPaths(new Set())
+    setLastClickedKey(null)
+    setMultiCtx(null)
+  }, [repoPath])
+
+  useEffect(() => {
+    const visible = new Set(allFlatFiles.map(pathKey))
+    setMultiPaths(previous => {
+      const next = new Set([...previous].filter(key => visible.has(key)))
+      return next.size === previous.size ? previous : next
+    })
+    if (lastClickedKey && !visible.has(lastClickedKey)) setLastClickedKey(null)
+    setMultiCtx(null)
+  }, [allFlatFiles, lastClickedKey])
 
   const handleFileClick = useCallback((file: FileStatus, e: React.MouseEvent) => {
     const key = pathKey(file)
@@ -295,9 +315,8 @@ export function FileTree({
         const [lo, hi] = i1 < i2 ? [i1, i2] : [i2, i1]
         setMultiPaths(new Set(keys.slice(lo, hi + 1)))
       }
-      setLastClickedKey(key)
     } else {
-      setMultiPaths(new Set())
+      setMultiPaths(new Set([key]))
       setLastClickedKey(key)
       onSelect(file)
     }
@@ -323,9 +342,6 @@ export function FileTree({
         [result.refreshError, ...result.failed.map(item => `${item.filePath}: ${item.error}`)].filter(Boolean).join('\n'))
     }
   }
-  const tree = useMemo(() => treeMode ? buildTree(isDeferredStaging ? staged : files) : null,
-    [treeMode, files, staged, isDeferredStaging])
-  const treeRows = useMemo(() => tree ? flattenTree(tree, 0, collapsedFolders) : [], [tree, collapsedFolders])
   const folderSelections = useMemo(() => {
     const summaries = new Map<FolderNode, FolderSelection>()
     if (tree && isDeferredStaging && deferredStagePaths) {
@@ -362,8 +378,10 @@ export function FileTree({
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(true)
-    try { await opRun(label, fn) } catch (e) { alert(String(e)) } finally { setBusy(false) }
+    let succeeded = false
+    try { await opRun(label, fn); succeeded = true } catch (e) { alert(String(e)) } finally { setBusy(false) }
     onRefresh()
+    return succeeded
   }
 
   // Bulk action helpers
@@ -372,7 +390,6 @@ export function FileTree({
   const stageable = unstaged.filter(f => canStage(f.path))
   const multiStageable = multiUnstaged.filter(f => canStage(f.path))
   const multiStaged   = multiSelected.filter(f => f.staged)
-  const multiUntrackedPaths = multiUnstaged.filter(f => f.workingStatus === '?').map(f => f.path)
   const multiTrackedUnstagedPaths = multiUnstaged.filter(f => f.workingStatus !== '?').map(f => f.path)
 
   const handleMultiBulkStage = async () => {
@@ -391,23 +408,33 @@ export function FileTree({
 
   const handleMultiBulkDiscard = async () => {
     setMultiCtx(null)
-    if (multiUnstaged.length === 0) return
+    if (busy || mergeBranch || multiSelected.length === 0) return
+    const candidates = [...new Map(multiSelected.map(file => [file.path, file])).values()]
     const ok = await dialog.confirm({
-      title: `Discard ${multiUnstaged.length} files`,
-      message: `Discard changes to ${multiUnstaged.length} selected file${multiUnstaged.length !== 1 ? 's' : ''}?`,
-      detail: 'This cannot be undone.',
+      title: `Discard ${candidates.length} files`,
+      message: `Discard changes to ${candidates.length} selected file${candidates.length !== 1 ? 's' : ''}?`,
+      detail: 'Only selected files are affected. Their staged and working-tree changes will be restored; selected added files will be deleted from disk. This cannot be undone.',
       confirmLabel: 'Discard', danger: true,
     })
     if (!ok) return
-    await run(`Discarding ${multiUnstaged.length} files…`, async () => {
-      const trackedPaths = multiTrackedUnstagedPaths
-      const untrackedPaths = multiUntrackedPaths
-      if (trackedPaths.length > 0) await ipc.discard(repoPath, trackedPaths, false)
-      if (untrackedPaths.length > 0) await ipc.discard(repoPath, untrackedPaths, true)
+    const succeeded = await run(`Discarding ${candidates.length} files…`, async () => {
+      await discardCandidates(candidates)
       // Release my locks for files explicitly discarded from multi-select.
-      await unlockDiscarded(multiUnstaged)
+      await unlockDiscarded(candidates)
     })
-    setMultiPaths(new Set())
+    if (succeeded) setMultiPaths(new Set())
+  }
+
+  const discardCandidates = async (candidates: FileStatus[]) => {
+    const added = candidates.filter(isAddedFile)
+    const changed = candidates.filter(file => !isAddedFile(file))
+    const renames = changed.filter(file => file.indexStatus === 'R' && file.originalPath)
+    const unstagePaths = [...added.filter(file => file.indexStatus === 'A' || file.indexStatus === 'C').map(file => file.path),
+      ...renames.flatMap(file => [file.path, file.originalPath!])]
+    if (unstagePaths.length) await ipc.unstage(repoPath, unstagePaths)
+    if (changed.length) await ipc.discard(repoPath, changed.map(file => file.indexStatus === 'R' && file.originalPath ? file.originalPath : file.path), false)
+    const deletePaths = [...added, ...renames].map(file => file.path)
+    if (deletePaths.length) await ipc.discard(repoPath, deletePaths, true)
   }
 
   const handleToolbarDiscard = async (scope: 'all' | 'changed' | 'added') => {
@@ -433,16 +460,8 @@ export function FileTree({
         await ipc.discardAll(repoPath)
         const untracked = addedFiles.filter(file => file.indexStatus === '?' || file.workingStatus === '?').map(file => file.path)
         if (untracked.length) await ipc.discard(repoPath, untracked, true)
-      } else if (scope === 'changed') {
-        const renames = candidates.filter(file => file.indexStatus === 'R' && file.originalPath)
-        if (renames.length) await ipc.unstage(repoPath, renames.flatMap(file => [file.path, file.originalPath!]))
-        const restorePaths = candidates.map(file => file.indexStatus === 'R' && file.originalPath ? file.originalPath : file.path)
-        await ipc.discard(repoPath, restorePaths, false)
-        if (renames.length) await ipc.discard(repoPath, renames.map(file => file.path), true)
       } else {
-        const stagedAdditions = candidates.filter(file => file.indexStatus === 'A' || file.indexStatus === 'C').map(file => file.path)
-        if (stagedAdditions.length) await ipc.unstage(repoPath, stagedAdditions)
-        await ipc.discard(repoPath, candidates.map(file => file.path), true)
+        await discardCandidates(candidates)
       }
       // A rejected discard must retain locks, including when only part of a
       // batch completed. Never release them from a finally block.
@@ -668,15 +687,16 @@ export function FileTree({
       </div>
 
       {/* Multi-select status bar */}
-      {multiPaths.size >= 2 && (
+      {multiSelected.length > 0 && (
         <div style={{
           display: 'flex', alignItems: 'center', gap: 8,
           height: 30, paddingLeft: 10, paddingRight: 10, flexShrink: 0,
           borderTop: '1px solid #252d42', background: '#0f1220',
         }}>
           <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#8b94b0', flex: 1 }}>
-            {multiPaths.size} files selected
+            {multiSelected.length} {multiSelected.length === 1 ? 'file' : 'files'} selected
           </span>
+          <ActionBtn label="Discard selected" danger disabled={busy || Boolean(mergeBranch)} onClick={handleMultiBulkDiscard} />
           <button
             onClick={() => setMultiPaths(new Set())}
             style={{ background: 'none', border: 'none', color: '#4e5870', fontSize: 11, cursor: 'pointer', fontFamily: 'var(--lg-font-ui)', padding: '0 2px' }}
@@ -707,6 +727,11 @@ export function FileTree({
           <div style={{ padding: '3px 12px 5px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#3a4260', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
             {multiPaths.size} files selected
           </div>
+          <BulkCtxItem label="Copy selected paths" onClick={() => {
+            void navigator.clipboard.writeText([...new Set(multiSelected.map(file => file.path))].join('\n'))
+            setMultiCtx(null)
+          }} />
+          <BulkCtxSep />
           {multiUnstaged.length > 0 && (
             <BulkCtxItem
               label={`Stage ${multiUnstaged.length} file${multiUnstaged.length !== 1 ? 's' : ''}`}
@@ -719,10 +744,10 @@ export function FileTree({
               onClick={handleMultiBulkUnstage}
             />
           )}
-          {multiUnstaged.length > 0 && <BulkCtxSep />}
-          {multiUnstaged.length > 0 && (
+          {multiSelected.length > 0 && !busy && !mergeBranch && <BulkCtxSep />}
+          {multiSelected.length > 0 && !busy && !mergeBranch && (
             <BulkCtxItem
-              label={`Discard ${multiUnstaged.length} file${multiUnstaged.length !== 1 ? 's' : ''}…`}
+              label={`Discard ${new Set(multiSelected.map(file => file.path)).size} files…`}
               onClick={handleMultiBulkDiscard}
               danger
             />

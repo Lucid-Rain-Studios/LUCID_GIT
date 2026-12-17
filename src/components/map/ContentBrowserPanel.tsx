@@ -9,6 +9,7 @@ import { FileDetailsSidePanel, isPreviewAsset } from '@/components/shared/FileDe
 import { isLocalizationFile } from '../../../electron/localizationTypes'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { BlueprintFileAction } from '@/components/shared/BlueprintFileAction'
+import { FileHistoryDialog } from '@/components/shared/FileHistoryDialog'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -116,14 +117,14 @@ function LockBadge() {
 
 interface MenuState { x: number; y: number; filePath: string }
 
-function ContextMenu({ menu, repoPath, locks, currentUserName, onClose, onNavigate, onBlame }: {
+function ContextMenu({ menu, repoPath, locks, currentUserName, onClose, onHistory, onBlame }: {
   menu: MenuState
   onBlame: (filePath: string) => void
   repoPath: string
   locks: Lock[]
   currentUserName: string | null
   onClose: () => void
-  onNavigate: (tab: string) => void
+  onHistory: (filePath: string) => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
   const { lockFile, unlockFile } = useLockStore()
@@ -175,7 +176,7 @@ function ContextMenu({ menu, repoPath, locks, currentUserName, onClose, onNaviga
     {
       label: 'View History',
       icon: <svg width="13" height="13" viewBox="0 0 13 13" fill="none"><circle cx="6.5" cy="6.5" r="5" stroke="currentColor" strokeWidth="1.1"/><path d="M6.5 4V6.5l2 1.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round"/></svg>,
-      action: () => act(() => onNavigate('history')),
+      action: () => act(() => onHistory(menu.filePath)),
     },
     {
       label: 'Blame',
@@ -317,7 +318,8 @@ interface ContentBrowserPanelProps {
   onNavigate: (tab: string) => void
 }
 
-export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPanelProps) {
+export function ContentBrowserPanel({ repoPath }: ContentBrowserPanelProps) {
+  const [historyFile, setHistoryFile] = useState<string | null>(null)
   const [files,    setFiles]    = useState<string[] | null>(null)
   const [search,   setSearch]   = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -333,6 +335,7 @@ export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPane
 
   useEffect(() => {
     setFiles(null)
+    setHistoryFile(null)
     setSelectedFile(null)
     setDetailMode('preview')
     setBlame([])
@@ -483,7 +486,7 @@ export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPane
           repoPath={repoPath}
           locks={locks}
           currentUserName={currentUserName}
-          onNavigate={onNavigate}
+          onHistory={setHistoryFile}
           selectedFile={selectedFile}
           onSelectFile={filePath => { setSelectedFile(filePath); setDetailMode('preview') }}
           onBlame={filePath => { setSelectedFile(filePath); setDetailMode('blame') }}
@@ -509,6 +512,7 @@ export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPane
           remoteUrl={remoteUrl}
         />
       </div>
+      {historyFile && <FileHistoryDialog key={`${repoPath}|${historyFile}`} repoPath={repoPath} filePath={historyFile} onClose={() => setHistoryFile(null)} />}
     </div>
   )
 }
@@ -517,12 +521,12 @@ export function ContentBrowserPanel({ repoPath, onNavigate }: ContentBrowserPane
 
 type RowWithToggle = FlatRow & { onToggle?: () => void }
 
-function VirtualListInner({ rows, repoPath, locks, currentUserName, onNavigate, selectedFile, onSelectFile, onBlame }: {
+function VirtualListInner({ rows, repoPath, locks, currentUserName, onHistory, selectedFile, onSelectFile, onBlame }: {
   rows: RowWithToggle[]
   repoPath: string
   locks: Lock[]
   currentUserName: string | null
-  onNavigate: (tab: string) => void
+  onHistory: (filePath: string) => void
   selectedFile: string | null
   onSelectFile: (filePath: string) => void
   onBlame: (filePath: string) => void
@@ -601,7 +605,7 @@ function VirtualListInner({ rows, repoPath, locks, currentUserName, onNavigate, 
         <ContextMenu
           menu={menu} repoPath={repoPath}
           locks={locks} currentUserName={currentUserName}
-          onClose={() => setMenu(null)} onNavigate={onNavigate} onBlame={onBlame}
+          onClose={() => setMenu(null)} onHistory={onHistory} onBlame={onBlame}
         />
       )}
 
