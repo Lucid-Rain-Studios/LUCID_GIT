@@ -33,10 +33,13 @@ test('Timeline switches between HEAD history and fetched branches without mixing
       contents: `import React from 'react';
         import { createRoot } from 'react-dom/client';
         import { TimelinePanel } from './src/components/timeline/TimelinePanel';
+        import { GlobalDialogs } from './src/components/ui/GlobalDialogs';
+        import { confirmCherryPick } from './src/lib/confirmCherryPick';
         import { useRepoStore } from './src/stores/repoStore';
         import './src/index.css';
         window.historyChanged = useRepoStore.getState().bumpHistoryTick;
-        createRoot(document.getElementById('root')).render(<TimelinePanel repoPath="repo" />);`,
+        window.previewCherryPick = () => confirmCherryPick('repo', '0123456789', 'Update From Main');
+        createRoot(document.getElementById('root')).render(<><TimelinePanel repoPath="repo" /><GlobalDialogs /></>);`,
       resolveDir: root,
       loader: 'tsx',
     },
@@ -48,11 +51,12 @@ test('Timeline switches between HEAD history and fetched branches without mixing
   })
   let blockGlobal
   let globalStarted
+  let readReadyForPr = false
   const logReads = []
   await page.exposeFunction('listFixtureBranches', () => gitService.branchList(repo))
   await page.exposeFunction('readFixtureLog', async args => {
     logReads.push(args)
-    if (args.limit === 30) return [] // Ready for PR is outside the graph scope.
+    if (args.limit === 30 && !readReadyForPr) return []
     const commits = await gitService.log(repo, args)
     if (blockGlobal && args.refs?.includes('origin/team')) {
       globalStarted()
@@ -66,6 +70,11 @@ test('Timeline switches between HEAD history and fetched branches without mixing
       gitDefaultBranch: async () => 'main',
       getRemoteUrl: async () => null,
       getSyncStatus: async () => ({ ahead: 0, behind: 0, hasUpstream: false }),
+      currentBranch: async () => 'recovered-work',
+      commitFiles: async () => [
+        ...Array.from({ length: 21 }, (_, i) => ({ status: 'D', path: `Content/Map-${i}.umap` })),
+        { status: 'M', path: 'Content/Intended.uasset' },
+      ],
       log: async (_, args) => {
         const commits = await window.readFixtureLog(args)
         if (args.refs?.includes('origin/team')) window.globalHistoryResponses = (window.globalHistoryResponses ?? 0) + 1
@@ -150,7 +159,23 @@ test('Timeline switches between HEAD history and fetched branches without mixing
     await expect(message('Local unpublished change')).toHaveCount(0)
 
     git(repo, 'switch', 'main')
+    git(repo, 'switch', '-c', 'recovered-work')
+    git(repo, 'branch', '-D', 'main')
+    readReadyForPr = true
+    await page.reload()
+    await expect(page.getByRole('button', { name: /Local unpublished change/ })).toBeVisible()
+    expect(logReads.filter(args => args.limit === 30).at(-1).refs).toEqual(['refs/remotes/origin/main..HEAD'])
+    await page.evaluate(() => { window.previewResult = window.previewCherryPick() })
+    await expect(page.getByText('Apply all changes from 01234567 to recovered-work?')).toBeVisible()
+    await expect(page.getByText(/22 files, including 21 deletions/)).toBeVisible()
+    await expect(page.getByText(/Map-0.umap/)).toBeVisible()
+    await expect(page.getByText(/Intended.uasset/)).toBeVisible()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    expect(await page.evaluate(() => window.previewResult)).toBe(false)
+
+    git(repo, 'switch', '-c', 'main')
     git(repo, 'remote', 'remove', 'origin')
+    readReadyForPr = false
     await page.reload()
     await expect(message('Local unpublished change')).toBeVisible()
     await page.getByRole('button', { name: 'Global', exact: true }).click()

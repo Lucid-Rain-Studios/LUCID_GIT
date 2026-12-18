@@ -46,13 +46,18 @@ test('the event-loop monitor records a stall and survives being restarted', asyn
   logService.startEventLoopMonitor()
   logService.startEventLoopMonitor() // idempotent: must not start a second timer
 
-  const until = Date.now() + 2000
-  while (Date.now() < until) { /* block */ }
+  function simulateMainThreadStall() {
+    const until = Date.now() + 2000
+    while (Date.now() < until) { /* block */ }
+  }
+  simulateMainThreadStall()
   await new Promise(resolve => setTimeout(resolve, 700))
 
   expect(logService.worstEventLoopLagMs()).toBeGreaterThan(1000)
   const logged = logService.getFormattedText()
   expect(logged).toContain('perf.event-loop')
+  expect(logged).toContain('CPU samples during delayed tick')
+  expect(logged).toContain('simulateMainThreadStall')
   expect(logged).toContain('Main process event loop blocked')
 
   logService.stopEventLoopMonitor()

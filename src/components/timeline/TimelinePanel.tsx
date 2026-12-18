@@ -12,6 +12,7 @@ import { useRepoStore } from '@/stores/repoStore'
 import { useLockStore } from '@/stores/lockStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useDialogStore } from '@/stores/dialogStore'
+import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { computeGraph, branchColor, GraphNode, ROW_H, DOT_R, GRAPH_PAD, LineSegment } from '@/components/history/graphLayout'
 import { FileTree } from '@/components/changes/FileTree'
 import { CommitBox } from '@/components/changes/CommitBox'
@@ -1265,12 +1266,8 @@ function LeftCommitRow({ node, selected, repoPath, remoteUrl, onRefresh, onClick
 
   const handleCherryPick = async () => {
     close()
-    const ok = await dialog.confirm({
-      title: 'Cherry-pick commit', message: `Apply changes from ${shortHash} onto the current branch?`,
-      detail: commit.message, confirmLabel: 'Cherry-pick',
-    })
-    if (!ok) return
     try {
+      if (!await confirmCherryPick(repoPath, commit.hash, commit.message)) return
       await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, commit.hash))
       bumpSyncTick(); onRefresh()
     } catch (e) { await dialog.alert({ title: 'Cherry-pick failed', message: String(e) }) }
@@ -1598,6 +1595,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
   const [limitRef]                  = useState({ current: INITIAL_LIMIT })
   const [remoteUrl,   setRemoteUrl]   = useState<string | null>(null)
   const [branches,     setBranches]     = useState<BranchInfo[]>([])
+  const [branchesRepo, setBranchesRepo] = useState<string | null>(null)
   const [defaultBranch, setDefaultBranch] = useState('main')
   const [selBranches,  setSelBranches]  = useState<Set<string> | null>(null)
   const [filterOpen,   setFilterOpen]   = useState(false)
@@ -1821,6 +1819,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
         if (selected || allowedKeys.has('main')) visibleGraph = pruneGraphToBranchKeys(graph, allowedKeys)
       }
       setBranches(allBranchPool)
+      setBranchesRepo(repoPath)
       setBranchTips(groupBranchTips(graphBranches))
       setHasMore(commits.length >= limit)
       setNodes(visibleGraph)
@@ -1917,17 +1916,18 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
     return () => { cancelled = true }
   }, [repoPath, historyTick])
 
+  const publishedDefault = branches.some(b => b.isRemote && b.name === `origin/${defaultBranch}`)
+  const localDefault = branches.some(b => !b.isRemote && b.name === defaultBranch)
+  const prBase = publishedDefault ? `refs/remotes/origin/${defaultBranch}` : localDefault ? `refs/heads/${defaultBranch}` : null
   useEffect(() => {
     let cancelled = false
-    if (!defaultBranch) {
-      setPrReadyCommits([])
-      return () => { cancelled = true }
-    }
-    ipc.log(repoPath, { limit: 30, all: false, refs: [`${defaultBranch}..HEAD`] })
+    setPrReadyCommits([])
+    if (branchesRepo !== repoPath || !prBase) return
+    ipc.log(repoPath, { limit: 30, all: false, refs: [`${prBase}..HEAD`] })
       .then(commits => { if (!cancelled) setPrReadyCommits(commits) })
       .catch(() => { if (!cancelled) setPrReadyCommits([]) })
     return () => { cancelled = true }
-  }, [repoPath, defaultBranch, historyTick])
+  }, [repoPath, branchesRepo, prBase, historyTick])
 
   // ── Select left item ───────────────────────────────────────────────────────
   const selectWorkingTree = () => {
@@ -2131,7 +2131,9 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
             </span>
           </div>
           {prReadyCommits.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#59607a' }}>No commits ahead of {defaultBranch}.</div>
+            <div style={{ fontSize: 11, color: '#59607a' }}>{branchesRepo === repoPath && prBase
+              ? `No commits ahead of ${defaultBranch}.`
+              : 'Default branch comparison unavailable.'}</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 92, overflow: 'auto', paddingRight: 2 }}>
               {prReadyCommits.slice(0, 4).map(c => (

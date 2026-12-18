@@ -35,6 +35,7 @@ function component(file, mocks = {}, globals = {}) {
   vm.runInNewContext(source + exposed, {
     module, exports: module.exports,
     require: name => name === 'react' ? React : mocks[name] || (
+      name.endsWith('/fetchActivity') ? { useFetchBusy: () => false, useFetchActivity: () => undefined, currentFetch: () => undefined, runFetch: (_, start) => start(() => {}) } :
       name === '@/lib/useBackgroundRepoTask' ? component('src/lib/useBackgroundRepoTask.ts', mocks, { __react: React }).exports :
       name === '@/stores/backgroundRepoTaskStore' ? { useBackgroundRepoTaskStore: store({repoPath:null}) } :
       name === '@/stores/mergeWindowStore' ? { useMergeWindowStore: store({task:null}) } :

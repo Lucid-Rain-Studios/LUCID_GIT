@@ -3,7 +3,9 @@ import React, { useState, useRef, useEffect } from 'react'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { useAuthStore } from '@/stores/authStore'
-import { RepoPermission } from '@/ipc'
+import { currentFetch, useFetchActivity } from '@/lib/fetchActivity'
+import { useDialogStore } from '@/stores/dialogStore'
+import { ipc, RepoPermission } from '@/ipc'
 import { compactPath } from '@/lib/pathDisplay'
 
 declare const __APP_VERSION__: string
@@ -18,6 +20,7 @@ const ROLE_LABELS: Record<string, string> = { admin: 'Admin', write: 'Collaborat
 
 export function StatusBar() {
   const { currentBranch, repoPath } = useRepoStore()
+  const fetchBusy = !!useFetchActivity(repoPath)
   const { isRunning, label, latestStep, startedAt, latestStepAt, feedback } = useOperationStore()
   const { repoPermissions, permissionFetching, fetchRepoPermission, viewAsRole, setViewAsRole } = useAuthStore()
   const [roleMenuOpen, setRoleMenuOpen] = useState(false)
@@ -230,7 +233,8 @@ export function StatusBar() {
           <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#42506a', letterSpacing: '0.03em' }}>
             v{__APP_VERSION__}
           </span>
-          {isRunning ? (
+          {repoPath && <FetchStatus key={repoPath} repo={repoPath} />}
+          {fetchBusy && (!isRunning || /^Fetching[.]*$/i.test(label)) ? null : isRunning ? (
             <span
               title={tooltipText}
               style={{
@@ -277,6 +281,45 @@ export function StatusBar() {
         </div>
       </div>
     </footer>
+  )
+}
+
+function FetchStatus({ repo }: { repo: string }) {
+  const flight = useFetchActivity(repo)
+  const [clock, setClock] = useState(Date.now)
+  const [pending, setPending] = useState(false)
+  const request = flight?.request
+  useEffect(() => {
+    if (!request) return
+    setClock(Date.now())
+    return pollWhileVisible(() => setClock(Date.now()), 1000)
+  }, [request])
+  if (!flight) return null
+  const { task, step } = flight
+  const quiet = Math.floor((clock - flight.lastUpdate) / 1000)
+  const elapsed = Math.max(0, Math.floor((clock - flight.started) / 1000))
+  const cancel = async () => {
+    if (!task || pending) return
+    setPending(true)
+    try {
+      const ok = await useDialogStore.getState().confirm({
+        title: 'Cancel fetch?',
+        message: 'Stop git fetch (PID ' + task.pid + ') for ' + repo + '?',
+        detail: 'Other actions waiting for this fetch will also stop.',
+        confirmLabel: 'Cancel fetch', cancelLabel: 'Keep waiting',
+      })
+      if (ok && currentFetch(repo)?.task === task) await ipc.stopIndexTasks(repo, [task], true)
+    } catch (error) {
+      await useDialogStore.getState().alert({ title: 'Could not stop fetch', message: String(error) })
+    } finally { setPending(false) }
+  }
+  return (
+    <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 11, color: quiet >= 60 ? '#f5a832' : '#a2bce0' }}>
+      <span>{step?.label ?? 'Fetching'} {step?.progress != null && step.progress + '%'} · {elapsed}s</span>
+      {quiet >= 60 && <span role="status">No progress reported for {quiet}s</span>}
+      {task && <button type="button" disabled={pending} onClick={cancel}
+        style={{ color: 'inherit', textDecoration: 'underline' }}>Cancel fetch</button>}
+    </span>
   )
 }
 

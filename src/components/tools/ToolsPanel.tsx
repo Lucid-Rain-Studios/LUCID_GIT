@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { ipc, BranchInfo, CommitEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
 import { useDialogStore } from '@/stores/dialogStore'
+import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { useRepoStore } from '@/stores/repoStore'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { IndexRecoveryTool } from './IndexRecoveryTool'
@@ -464,7 +465,6 @@ function CherryPickTool({ repoPath, onRefresh, onConflict }: {
   const [hash, setHash] = useState('')
   const [sourceRef, setSourceRef] = useState<string>('')   // empty = current branch (HEAD)
   const [branches, setBranches] = useState<BranchInfo[]>([])
-  const dialog = useDialogStore()
   const opRun = useOperationStore(s => s.run)
   const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
 
@@ -474,15 +474,10 @@ function CherryPickTool({ repoPath, onRefresh, onConflict }: {
 
   const doPick = async () => {
     if (!hash.trim()) return
-    const ok = await dialog.confirm({
-      title: 'Cherry-pick commit',
-      message: `Apply commit ${hash.slice(0, 8)} onto your current branch?`,
-      detail: sourceRef ? `Source branch: ${sourceRef}` : undefined,
-      confirmLabel: 'Cherry-pick',
-    })
-    if (!ok) return
     try {
-      await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, hash))
+      const commit = hash.trim()
+      if (!await confirmCherryPick(repoPath, commit, sourceRef ? `Source branch: ${sourceRef}` : undefined)) return
+      await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, commit))
       bumpSyncTick()
       onRefresh()
     } catch (e) {

@@ -272,7 +272,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     const promise = (async () => {
       try {
         const [statusR, branchR] = await Promise.allSettled([
-          window.lucidGit.status(repoPath, true),
+          window.lucidGit.status(repoPath, true, true),
           contentOnly ? Promise.resolve(null) : window.lucidGit.currentBranch(repoPath),
         ])
         // Only write if no explicit refresh started while we were waiting

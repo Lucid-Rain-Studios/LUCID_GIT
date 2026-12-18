@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ipc, CommitEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
 import { useDialogStore } from '@/stores/dialogStore'
+import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { useRepoStore } from '@/stores/repoStore'
 import { AppRightSelectionItem, AppRightSelectionOptions, AppRightSelectionSeparator } from '@/components/ui/AppRightSelectionOptions'
 
@@ -117,14 +118,8 @@ export function CommitContextMenu({ commit, repoPath, remoteUrl, x, y, onClose, 
 
   const handleCherryPick = async () => {
     onClose()
-    const ok = await dialog.confirm({
-      title: 'Cherry-pick commit',
-      message: `Apply changes from ${shortHash} onto the current branch?`,
-      detail: commit.message,
-      confirmLabel: 'Cherry-pick',
-    })
-    if (!ok) return
     try {
+      if (!await confirmCherryPick(repoPath, commit.hash, commit.message)) return
       await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, commit.hash))
       bumpSyncTick()
       onRefresh()

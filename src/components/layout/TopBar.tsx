@@ -12,6 +12,7 @@ import { useErrorStore } from '@/stores/errorStore'
 import { usePRStore } from '@/stores/prStore'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { ClearLockCacheButton } from '@/components/locks/ClearLockCacheButton'
+import { useFetchBusy } from '@/lib/fetchActivity'
 import { getLastFetch, markFetchPerformed, onFetchPerformed } from '@/lib/fetchState'
 import {
   canCreatePR,
@@ -330,10 +331,11 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
   const localMergeBusy = useMergeWindowStore(s => !!s.task && s.task.phase !== 'complete')
   const taskBusy = useBackgroundRepoTaskStore(s => !!repoPath && s.repoPath === repoPath)
   const mergeBusy = prBusy || localMergeBusy || taskBusy
-  const isIdle    = syncOp === 'idle' && !mergeBusy
+  const fetching = useFetchBusy(repoPath)
+  const isIdle    = syncOp === 'idle' && !mergeBusy && !fetching
   const hasBehind = (sync?.behind ?? 0) > 0
   const ghSlug = remoteUrl ? parseGitHubSlug(remoteUrl) : null
-  const busyState = syncOp === 'idle' ? 'idle' : syncOp === 'fetching' ? 'fetch' : syncOp === 'pulling' ? 'pull' : 'push'
+  const busyState = syncOp === 'idle' ? (fetching ? 'fetch' : 'idle') : syncOp === 'fetching' ? 'fetch' : syncOp === 'pulling' ? 'pull' : 'push'
   const hasUpstream = sync?.hasUpstream ?? true
   const hasPublishedBranch = sync?.hasPublishedBranch ?? hasUpstream
   const hasIntegrated = !!repoPath && hasBranchIntegrated(repoPath, currentBranch)
@@ -343,7 +345,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
   const createPRReason = createPRDisabledReason(!!ghSlug, currentBranch, busyState)
 
   const doFetch = async () => {
-    if (!repoPath || syncOp !== 'idle') return
+    if (fetching || !repoPath || syncOp !== 'idle') return
     setSyncOp('fetching'); setSyncErr(null)
     try {
       await opRun('Fetching…', () => ipc.fetch(repoPath))

@@ -35,7 +35,7 @@ for (const [kind,assetClass] of [['texture','Texture2D'],['material','Material']
   await require('esbuild').build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {UnrealAssetReview} from './src/components/diff/UnrealAssetReview';import './src/index.css';createRoot(document.getElementById('root')).render(<UnrealAssetReview repoPath="test" request={{filePath:'Content/Surface.uasset',leftRef:'${'a'.repeat(40)}',rightRef:'${'b'.repeat(40)}'}}/>);`,resolveDir:root,loader:'tsx'},alias:{'@':path.join(root,'src')},outfile:path.join(dir,'app.js'),bundle:true,format:'esm'})
   const server = http.createServer((req,res) => {
     if(req.url==='/'){res.setHeader('Content-Type','text/html'); return res.end(`<html><link rel="stylesheet" href="/app.css"><div id="root"></div><script>window.calls=[];window.reads=0;window.lucidGit={logRendererEvent:async()=>{},blueprintCancel:async()=>{},blueprintCompare:async(_,r)=>{window.calls.push(r);const data=${JSON.stringify(comparison)};if(r.nativeScene){await new Promise(resolve=>setTimeout(resolve,150));data.left.scene=data.right.scene=${JSON.stringify(scene)}}return data},nativeSceneRead:async()=>{window.reads++;return new Uint8Array(${JSON.stringify([...bytes])})}}</script><script type="module" src="/app.js"></script></html>`) }
-    res.setHeader('Content-Type',req.url.endsWith('.css')?'text/css':'text/javascript');res.end(fs.readFileSync(path.join(dir,req.url.slice(1))))
+    res.setHeader('Content-Type',req.url.endsWith('.css')?'text/css':'text/javascript');res.end(require('./helpers').previewAsset(dir, req.url))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const errors=[];page.on('pageerror',e=>errors.push(e.message))
   try {

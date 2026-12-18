@@ -209,7 +209,7 @@ test('merge dialog offers one-click Abort & retry only for a blocked Update from
     mergeInProgress: async () => ({ kind: 'merge', mergedBranch: 'main', conflicts: [], blockingReason: reason, retryOperation: 'update-from-main' }),
     mergeAbortRetryUpdate: async () => { calls.push('retry') },
     onMergeWindowCloseRequest: () => () => {},
-    reportMergeWindowProgress: async (progress, hide) => calls.push([progress.phase, hide]),
+    reportMergeWindowProgress: async (progress, hide = false) => calls.push([progress.phase, hide]),
   })
   update.props.standalone = true
   const tree = await open(update)

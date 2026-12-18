@@ -89,7 +89,7 @@ function DialogMessage({ message, detail }: { message?: string; detail?: string 
         </p>
       )}
       {detail && (
-        <p style={{ margin: '6px 0 0', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)', opacity: 0.7, lineHeight: 1.5 }}>
+        <p style={{ margin: '6px 0 0', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)', opacity: 0.7, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '45vh', overflowY: 'auto' }}>
           {detail}
         </p>
       )}

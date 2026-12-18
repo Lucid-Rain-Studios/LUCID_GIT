@@ -106,7 +106,12 @@ class ForecastService {
     if (!status) return
     this.polling.add(repoPath)
     try {
-      await withRepoSlot(repoPath, 'write', () => this.pollCurrent(repoPath, status))
+      // Fetch owns the remote queue. Waiting on it or a shared monitor scan
+      // inside a write slot could block a foreground refresh or the scan itself.
+      await gitService.fetch(repoPath)
+      if (this.status.get(repoPath) !== status || this.pauseCount) return
+      const modifiedFiles = new Set((await gitService.cachedStatus(repoPath)).map(file => file.path))
+      await withRepoSlot(repoPath, 'read', () => this.pollCurrent(repoPath, status, modifiedFiles))
     } catch (error) {
       if (this.status.get(repoPath) === status) {
         status.error = String(error)
@@ -119,15 +124,10 @@ class ForecastService {
     for (const win of BrowserWindow.getAllWindows()) if (!win.webContents.isDestroyed()) win.webContents.send(CHANNELS.EVT_FORECAST_CONFLICT, { ...status })
   }
 
-  private async pollCurrent(repoPath: string, expected: ForecastStatus): Promise<void> {
-    // Shared authentication and gate; a failed fetch never updates freshness.
-    await gitService.fetch(repoPath)
-    if (this.status.get(repoPath) !== expected) return
+  private async pollCurrent(repoPath: string, expected: ForecastStatus, modifiedFiles: Set<string>): Promise<void> {
+    if (this.status.get(repoPath) !== expected || this.pauseCount) return
 
-    // 2. Get locally modified files (staged + unstaged)
-    const modifiedFiles = new Set((await gitService.cachedStatus(repoPath)).map(file => file.path))
-
-    // 3. Get current branch
+    // Get current branch
     const branchRes = await execSafe(['rev-parse', '--abbrev-ref', 'HEAD'], repoPath)
     const currentBranch = branchRes.exitCode === 0 ? branchRes.stdout.trim() : 'HEAD'
 

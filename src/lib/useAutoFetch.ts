@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ipc } from '@/ipc'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
+import { currentFetch } from './fetchActivity'
 import { getLastFetch, markFetchPerformed } from './fetchState'
 
 // Owned by AppShell, so changing dashboard tabs never stops synchronization.
@@ -15,7 +16,7 @@ export function useAutoFetch(repoPath: string | null): void {
     void load()
     window.addEventListener('lucid-git:settings-changed', load)
     const timer = setInterval(async () => {
-      if (minutes <= 0 || document.hidden || running.current || useOperationStore.getState().isRunning) return
+      if (minutes <= 0 || document.hidden || currentFetch(repoPath) || running.current || useOperationStore.getState().isRunning) return
       const base = Math.max(getLastFetch(repoPath) ?? 0, attempts.current.get(repoPath) ?? 0)
       if (Date.now() - base < minutes * 60_000) return
       attempts.current.set(repoPath, Date.now())

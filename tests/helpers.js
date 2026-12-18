@@ -94,7 +94,16 @@ async function countGitSpawns(fn) {
   }
 }
 
+// UnrealAssetReview preloads the viewer even for non-graph .uasset previews.
+// The temporary esbuild bundle doesn't include files served by Vite from public.
+function previewAsset(dir, url) {
+  if (url === '/blueprint/klee.js') return fs.readFileSync(path.join(__dirname, '../public/blueprint/klee.js'))
+  if (url !== '/app.js' && url !== '/app.css') return ''
+  return fs.readFileSync(path.join(dir, url.slice(1)))
+}
+
 module.exports = {
+  previewAsset,
   DIST, git, tmpDir, cleanup, lfsRepo, breakToPointer, sizeOf,
   measureLoopTicks, countGitSpawns,
 }

@@ -1,3 +1,4 @@
+import { StallProfiler } from '../util/stall-profiler'
 import fs from 'fs'
 import path from 'path'
 import { readJson, writeJson, writeJsonAsync, isRecord } from '../util/json-store'
@@ -52,6 +53,7 @@ class LogService {
   private pastSessions: LogSession[] = []
   private current: LogSession | null = null
   private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly profiler = new StallProfiler(message => this.warn('perf.cpu', message))
   private lagTimer: ReturnType<typeof setNodeInterval> | null = null
   private lagDueAt = 0
   private worstLagMs = 0
@@ -96,11 +98,17 @@ class LogService {
    */
   startEventLoopMonitor(): void {
     if (this.lagTimer) return
+    this.profiler.start()
+    let previousUsage = performance.eventLoopUtilization()
     this.lagDueAt = performance.now() + LAG_SAMPLE_MS
     this.lagTimer = setNodeInterval(() => {
       const now = performance.now()
+      const usage = performance.eventLoopUtilization()
+      const sample = performance.eventLoopUtilization(usage, previousUsage)
+      previousUsage = usage
       const lag = now - this.lagDueAt
       this.lagDueAt = now + LAG_SAMPLE_MS
+      this.profiler.tick(lag >= LAG_REPORT_MS ? lag + LAG_SAMPLE_MS : 0)
       if (lag < LAG_REPORT_MS) return
       this.worstLagMs = Math.max(this.worstLagMs, lag)
       this.warn(
@@ -108,6 +116,7 @@ class LogService {
         `Main process event loop blocked for ${(lag / 1000).toFixed(1)}s — timers, IPC replies and `
         + `git process exits were all held up for that long, and any deadline that came due is `
         + `about to fire late.`
+        + ' Event loop active ' + Math.round(sample.active) + 'ms, idle ' + Math.round(sample.idle) + 'ms.'
         + this.describeActivity(),
       )
     }, LAG_SAMPLE_MS)
@@ -146,6 +155,7 @@ class LogService {
 
   stopEventLoopMonitor(): void {
     if (!this.lagTimer) return
+    this.profiler.stop()
     clearNodeInterval(this.lagTimer)
     this.lagTimer = null
   }

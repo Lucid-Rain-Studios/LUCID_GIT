@@ -425,6 +425,9 @@ class GitService {
   }
 
   private lastUntrackedRepo?: string
+  // Serialize full scans inside the gate. Each caller still takes a fresh
+  // snapshot, including safety checks running under an exclusive write.
+  private statusTails = new Map<string, Promise<void>>()
   private panelScans = new Map<string, Promise<FileStatus[]>>()
 
   /** A monitor may follow a fresh scan. Never let a safety check consume a
@@ -462,9 +465,20 @@ class GitService {
     // what asked for this scan, how long it queued and how long it ran.
     const scan = beginStatusScan(repoPath, source)
     try {
-      const { exitCode, stdout, stderr } = await withRepoSlot(repoPath, 'read', () => {
-        scan.started()
-        return execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath)
+      const { exitCode, stdout, stderr } = await withRepoSlot(repoPath, 'read', async () => {
+        const key = path.resolve(repoPath).toLowerCase()
+        const previous = this.statusTails.get(key)
+        let release!: () => void
+        const tail = new Promise<void>(resolve => { release = resolve })
+        this.statusTails.set(key, tail)
+        try {
+          if (previous) await previous
+          scan.started()
+          return await execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath)
+        } finally {
+          release()
+          if (this.statusTails.get(key) === tail) this.statusTails.delete(key)
+        }
       })
       if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode})`)
       const files = parseStatus(stdout)
@@ -506,6 +520,16 @@ class GitService {
     return [...tracked]
   }
 
+  async waitForFetch(repoPath: string): Promise<void> {
+    const key = path.resolve(repoPath).toLowerCase()
+    for (;;) {
+      const fetch = this._fetchInFlight.get(key)
+      if (!fetch) return
+      // A failed or cancelled fetch must still release pending refreshes.
+      await fetch.catch(() => undefined)
+    }
+  }
+
   /**
    * Status for background monitors only (PR monitor, conflict forecast).
    *
@@ -527,7 +551,15 @@ class GitService {
 
     // Give a foreground scan dispatched in the same turn priority. The gate
     // still controls execution if no foreground scan can be shared.
-    const request = Promise.resolve().then(() => this.panelScans.get(key) ?? this.status(repoPath, 'monitor')).then(value => {
+    const request = Promise.resolve().then(async () => {
+      const foreground = this.panelScans.get(key)
+      if (foreground) return foreground
+      if (this._fetchInFlight.has(key)) {
+        await this.waitForFetch(repoPath)
+        if ((this._statusGeneration.get(key) ?? 0) !== generation) return this.cachedStatus(repoPath)
+      }
+      return this.panelScans.get(key) ?? this.status(repoPath, 'monitor')
+    }).then(value => {
       // A write finished while this scan ran, so its answer may predate that write.
       if ((this._statusGeneration.get(key) ?? 0) === generation) this._statusCache.set(key, { ts: Date.now(), value })
       return value
@@ -1183,13 +1215,47 @@ class GitService {
   }
 
   /** Fetch all remotes. Streams progress. */
-  async fetch(repoPath: string, onProgress?: ProgressCallback): Promise<void> {
+  private fetchSequence = 0
+  async fetch(repoPath: string, onProgress?: ProgressCallback, onSpawn?: (task: { pid: number; startedAt: number }) => void, onHeartbeat?: () => void): Promise<void> {
     // A caller arriving while a fetch is queued or running joins it. Auto-fetch,
     // forecast and a manual click would otherwise race for the same
     // remote-tracking refs and fail with `cannot lock ref`.
     const key = path.resolve(repoPath).toLowerCase()
     const pending = this._fetchInFlight.get(key)
-    if (pending) return pending
+    if (pending) {
+      logService.info('git.fetch', 'Joined an existing fetch')
+      return pending
+    }
+    const id = ++this.fetchSequence
+    const start = Date.now()
+    let timer: NodeJS.Timeout | undefined
+    let lastHeartbeat = 0
+    let warned = false
+    let pid = 0
+    const watch = () => {
+      warned = true
+      logService.warn('git.fetch', '#' + id + ' pid=' + pid + ' no Git output for 60s; still waiting')
+    }
+    // Only a spawned fetch counts. Even unparsed stdout/stderr is a sign of life.
+    const output = () => {
+      if (!timer) return
+      timer.refresh()
+      if (warned) logService.info('git.fetch', '#' + id + ' output resumed')
+      if (warned || Date.now() - lastHeartbeat >= 1000) {
+        lastHeartbeat = Date.now()
+        onHeartbeat?.()
+      }
+      warned = false
+    }
+    let phase = ''
+    const report: ProgressCallback = step => {
+      if (phase !== step.id) {
+        phase = step.id
+        logService.info('git.fetch', '#' + id + ' phase=' + phase)
+      }
+      onProgress?.(step)
+    }
+    logService.info('git.fetch', '#' + id + ' started')
     const request = (async () => {
       const token = await authService.getCurrentToken()
       const remoteUrl = await this.getRemoteUrl(repoPath)
@@ -1197,10 +1263,24 @@ class GitService {
       // refs for branches someone else deleted linger indefinitely, so the branch
       // list keeps offering branches that no longer exist on the remote.
       await this.withRemote(repoPath, () => this.withStalePackRetry(repoPath,
-        () => execWithProgress([...gitAuthArgs(token, remoteUrl), 'fetch', '--all', '--prune', '--progress'], repoPath, onProgress),
-        onProgress,
+        () => execWithProgress([...gitAuthArgs(token, remoteUrl), 'fetch', '--all', '--prune', '--progress'], repoPath, report, task => {
+          pid = task.pid
+          clearTimeout(timer)
+          timer = setTimeout(watch, 60_000)
+          timer.unref()
+          logService.info('git.fetch', '#' + id + ' pid=' + task.pid)
+          onSpawn?.(task)
+        }, output).finally(() => { clearTimeout(timer); timer = undefined }),
+        report,
       ))
-    })().finally(() => {
+      logService.info('git.fetch', '#' + id + ' complete in ' + (Date.now() - start) + 'ms')
+    })().catch(error => {
+      const locked = /cannot lock ref|unable to create [^\r\n]*\.lock.{0,4}file exists|another git process seems to be running/i.test(String(error))
+      const reason = locked ? ' Lock conflict. Check for another Git operation before retrying.' : ''
+      logService.warn('git.fetch', '#' + id + ' failed after ' + (Date.now() - start) + 'ms.' + reason)
+      if (locked) throw new Error('Git lock conflict. Check for another Git operation before retrying.\n' + String(error))
+      throw error
+    }).finally(() => {
       if (this._fetchInFlight.get(key) === request) this._fetchInFlight.delete(key)
     })
     this._fetchInFlight.set(key, request)

@@ -94,13 +94,21 @@ test('LG-054 every advertised LFS format takes the binary diff path', async () =
 
 test('LG-044 forecasts publish an empty result after an overlap clears', async () => {
   const events = [], notifications = []
-  let dirty = true
+  let dirty = true, holdingSlot = false
   const forecast = component('electron/services/ForecastService.ts', {
     electron: { BrowserWindow: { getAllWindows: () => [{ webContents: { isDestroyed: () => false, send: (...args) => events.push(args) } }] } },
     '../ipc/channels': { CHANNELS: { EVT_FORECAST_CONFLICT: 'forecast' } },
     './DesktopNotificationService': { desktopNotificationService: { notify: opts => notifications.push(opts) } },
-    './GitService': { gitService: { fetch: async () => {}, status: async () => dirty ? [{ path: 'asset.uasset' }] : [] } },
-    '../util/repo-gate': { repoSlotState: () => ({ readers: 0, writer: false, queued: 0 }), withRepoSlot: async (_, __, fn) => fn() },
+    './GitService': { gitService: { fetch: async () => { expect(holdingSlot).toBe(false) },
+      cachedStatus: async () => {
+        expect(holdingSlot).toBe(false)
+        return dirty ? [{ path: 'asset.uasset' }] : []
+      } } },
+    '../util/repo-gate': { repoSlotState: () => ({ activeReads: 0, activeWrite: false, waiting: 0 }), withRepoSlot: async (_, mode, fn) => {
+      expect(mode).toBe('read')
+      holdingSlot = true
+      try { return await fn() } finally { holdingSlot = false }
+    } },
     '../util/dugite-exec': { execSafe: async args => ({ exitCode: 0, stdout: {
       status: dirty ? ' M asset.uasset\0' : '', 'rev-parse': 'main\n',
       'for-each-ref': 'origin/feature\n', diff: 'asset.uasset\0', log: 'abc\0Test\0change',

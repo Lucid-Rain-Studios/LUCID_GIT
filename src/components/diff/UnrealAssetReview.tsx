@@ -164,7 +164,11 @@ export function UnrealAssetReview(props: BlueprintDiffProps) {
       if (present.length && present.every(item => item.status === 'ready' && !item.document?.assetReview && !item.document?.graphs.length)) {
         unsupportedCallback.current?.('Asset class: ' + [...new Set(present.map(item => item.document?.assetClass ?? 'Unknown'))].join(' / ') + '. No inventory was returned by the reader. Showing binary details.')
       }
-      if (changedCapture) setSide(data.right.status === 'absent' ? 'left' : 'right')
+      // Retry keeps the selected side unless that revision disappeared.
+      setSide(current => {
+        if (!changedCapture && data[current].status !== 'absent') return current
+        return data.right.status === 'absent' ? 'left' : 'right'
+      })
       const hasGraphs = [data.left, data.right].some(item => !!item.document?.graphs.length)
       if (nativeRequested && nativeLodCapture.current !== captureKey) {
         nativeLodCapture.current = captureKey

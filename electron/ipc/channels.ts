@@ -25,6 +25,7 @@ export const CHANNELS = {
   GIT_PUSH:          'git:push',
   GIT_PUSH_LOCK_CHECK: 'git:push-lock-check',
   GIT_PULL:          'git:pull',
+  EVT_FETCH_ACTIVITY: 'evt:fetch-activity',
   GIT_FETCH:         'git:fetch',
   GIT_LOG:           'git:log',
   GIT_CHANGELOG:     'git:changelog',

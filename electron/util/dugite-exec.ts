@@ -536,15 +536,19 @@ function parseGitProgress(line: string): OperationStep | null {
 export async function execWithProgress(
   args: string[],
   repoPath: string,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  onSpawn?: (task: Pick<RecoveryGitTask, "pid" | "startedAt">) => void,
+  onOutput?: () => void,
 ): Promise<{ stdout: string; stderr: string }> {
-  return trackGitOp(repoPath, () => execWithProgressInner(args, repoPath, onProgress))
+  return trackGitOp(repoPath, () => execWithProgressInner(args, repoPath, onProgress, onSpawn, onOutput))
 }
 
 async function execWithProgressInner(
   args: string[],
   repoPath: string,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  onSpawn?: (task: Pick<RecoveryGitTask, "pid" | "startedAt">) => void,
+  onOutput?: () => void,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const proc = GitProcess.spawn(args, repoPath, {
@@ -561,6 +565,12 @@ async function execWithProgressInner(
       },
     })
     registerGitProcess(proc, args, repoPath)
+    if (onSpawn && proc.pid !== undefined) {
+      const entry = liveGitProcesses.get(proc.pid)
+      if (entry?.child === proc) {
+        try { onSpawn({ pid: proc.pid, startedAt: entry.startedAt }) } catch { /* diagnostics only */ }
+      }
+    }
 
     const subcommand = detectGitSubcommand(args)
     let pullFilteringFinishedAt: number | undefined
@@ -611,6 +621,7 @@ async function execWithProgressInner(
     }
 
     proc.stdout?.on('data', (chunk: Buffer) => {
+      onOutput?.()
       const text = chunk.toString()
       stdout += text
       // git-lfs's forced progress meter (e.g. `lfs pull`) writes to stdout,
@@ -619,6 +630,7 @@ async function execWithProgressInner(
     })
 
     proc.stderr?.on('data', (chunk: Buffer) => {
+      onOutput?.()
       const text = chunk.toString()
       stderr += text
       scanForProgress('stderr', text)

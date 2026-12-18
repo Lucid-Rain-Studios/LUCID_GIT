@@ -344,6 +344,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       // The deadline still belongs to the work, not to the queue, so it is
       // armed inside the slot rather than around the wait for one.
       if (repoPath === null) return run()
+      // Silent watcher/focus reads wait outside both the repository gate and read timeout.
+      if (channel === CHANNELS.GIT_STATUS && args[2] === true) await gitService.waitForFetch(repoPath)
       if (!COALESCED_READS.has(channel)) return withRepoSlot(repoPath, 'read', run, undefined, channel)
       // Wait outside the read queue so refreshes share a fresh result after long writes.
       const barrier = pendingRefreshBarrier(repoPath)
@@ -544,9 +546,13 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   })
 
   handle(CHANNELS.GIT_FETCH, async (event, repoPath: string, background = false) => {
+    const activity = (data: unknown) => {
+      if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_FETCH_ACTIVITY, repoPath, data)
+    }
     const result = await gitService.fetch(repoPath, (step) => {
+      activity({ step })
       if (!background && !event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, step)
-    })
+    }, task => activity({ task }), () => activity({}))
     prMonitorService.checkNow(repoPath).catch(() => {})
     prMonitorService.checkMainMerges(repoPath).catch(() => {})
     return result

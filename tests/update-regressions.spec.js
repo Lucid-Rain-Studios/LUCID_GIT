@@ -197,6 +197,7 @@ test('Update from main fetches once and retries only the contended merge', async
   git(origin, '-c', 'core.hooksPath=', 'commit', '-qm', 'update main')
   const calls = []
   const service = component('electron/services/GitService.ts', {
+    '../util/repo-gate': require(path.join(DIST, 'util/repo-gate')),
     '../util/merge-safety': require(path.join(DIST, 'util/merge-safety')),
     './AuthService': { authService: { getCurrentToken: async () => null } },
     '../util/dugite-exec': { ...runner, execWithProgress: async (args, ...rest) => {

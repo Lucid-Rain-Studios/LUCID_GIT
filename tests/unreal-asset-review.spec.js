@@ -65,7 +65,7 @@ test('shared browser review inspects values, changes, deleted sides, map positio
   await require('esbuild').build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {UnrealAssetReview} from './src/components/diff/UnrealAssetReview';import './src/index.css';createRoot(document.getElementById('root')).render(<UnrealAssetReview repoPath="test" request={{filePath:'Content/Test.umap',leftRef:'HEAD',rightRef:'WORKING'}} onFallback={()=>window.fallback=true}/>);`, resolveDir: root, loader: 'tsx' }, alias: { '@': path.join(root, 'src') }, outfile: path.join(dir, 'app.js'), bundle: true, format: 'esm' })
   const server = http.createServer((req, res) => {
     if (req.url === '/') { res.setHeader('Content-Type', 'text/html'); res.end(`<html><link rel="stylesheet" href="/app.css"><style>html,body,#root{margin:0;width:100%;height:100%;display:flex}</style><div id="root"></div><script>window.calls=[];window.result=${JSON.stringify(result)};window.lucidGit={settingsGet:async()=>({performance:{previews:'auto',mapDots:1000}}),blueprintCompare:async(_,r)=>{window.calls.push(r);return window.result},blueprintCancel:async()=>{}}</script><script type="module" src="/app.js"></script></html>`); return }
-    res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript'); res.end(fs.readFileSync(path.join(dir, req.url.slice(1))))
+    res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript'); res.end(require('./helpers').previewAsset(dir, req.url))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const errors = []; page.on('pageerror', error => errors.push(error.message))
@@ -86,6 +86,7 @@ test('shared browser review inspects values, changes, deleted sides, map positio
     await page.screenshot({ path: testInfo.outputPath('unreal-review-map.png') })
     await page.evaluate(() => { window.result.right = { status: 'absent', ref: 'WORKING' } })
     await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
     await expect(page.getByText('− 1 removed')).toBeVisible()
     await page.getByRole('button', { name: 'Contents', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Base', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -96,6 +97,8 @@ test('shared browser review inspects values, changes, deleted sides, map positio
       window.result.right = { ...window.result.left, document: { ...window.result.left.document, assetReview: inventory } }
     })
     await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await page.getByLabel('Filter asset objects').fill('')
+    await page.getByRole('button', { name: 'Selected', exact: true }).click()
     await expect(page.locator('.uar-row').filter({ hasText: 'Root' })).toBeVisible()
     await page.getByRole('button', { name: 'Preview', exact: true }).click()
     await expect(page.getByLabel('Decoded StateTree children').getByText('Idle', { exact: true })).toBeVisible()

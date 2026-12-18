@@ -73,8 +73,8 @@ const api = {
     ipcRenderer.invoke(CHANNELS.GIT_REPO_ROOT, repoPath),
   clone: (args: { url: string; dir: string; depth?: number }) =>
     ipcRenderer.invoke(CHANNELS.GIT_CLONE, args),
-  status: (repoPath: string, panel?: boolean) =>
-    ipcRenderer.invoke(CHANNELS.GIT_STATUS, repoPath, panel),
+  status: (repoPath: string, panel?: boolean, background?: boolean) =>
+    ipcRenderer.invoke(CHANNELS.GIT_STATUS, repoPath, panel, background),
   currentBranch: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_CURRENT_BRANCH, repoPath),
   stage: (repoPath: string, paths: string[]) =>
@@ -88,8 +88,14 @@ const api = {
   pushLockCheck: (repoPath: string) => ipcRenderer.invoke(CHANNELS.GIT_PUSH_LOCK_CHECK, repoPath),
   pull: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_PULL, repoPath),
-  fetch: (repoPath: string, background?: boolean) =>
-    ipcRenderer.invoke(CHANNELS.GIT_FETCH, repoPath, background),
+  fetch: async (repoPath: string, background?: boolean, activity?: (data: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, repo: string, data: unknown) => {
+      if (repo === repoPath) activity?.(data)
+    }
+    if (activity) ipcRenderer.on(CHANNELS.EVT_FETCH_ACTIVITY, handler)
+    try { await ipcRenderer.invoke(CHANNELS.GIT_FETCH, repoPath, background) }
+    finally { ipcRenderer.removeListener(CHANNELS.EVT_FETCH_ACTIVITY, handler) }
+  },
   log: (repoPath: string, args?: { limit?: number; all?: boolean; filePath?: string; refs?: string[]; since?: string; until?: string }) =>
     ipcRenderer.invoke(CHANNELS.GIT_LOG, repoPath, args),
   changelog: (repoPath: string, query: { fromDate?: string; toDate?: string; fromCommit?: string; toCommit?: string; ref?: string }) =>

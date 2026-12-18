@@ -190,3 +190,16 @@ test('reads are not trailed, and a throwing logger never changes an operation re
   const broken = handlerHarness({ resetTo: async () => 'done' }, { info() { throw new Error('disk full') }, warn() { throw new Error('disk full') }, error() {} })
   await expect(broken.handlers.get(broken.CHANNELS.GIT_RESET_TO)(broken.event, 'C:/repo', 'parent', 'soft', 'x')).resolves.toBe('done')
 })
+
+test('a silent status request waits outside the gate while manual status can proceed', async () => {
+  let finish
+  const fetch = new Promise(resolve => { finish = resolve })
+  const h = handlerHarness({ waitForFetch: () => fetch })
+  const status = h.handlers.get(h.CHANNELS.GIT_STATUS)
+  const silent = status(h.event, 'C:/repo', false, true)
+  await status(h.event, 'C:/repo')
+  expect(h.slots).toEqual([['C:/repo', 'read', h.CHANNELS.GIT_STATUS]])
+  finish()
+  await silent
+  expect(h.slots).toHaveLength(2)
+})

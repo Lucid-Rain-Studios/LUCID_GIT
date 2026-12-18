@@ -48,6 +48,7 @@ function launch({ response = 1, downloadError, packaged = true, checkError, vers
     require: name => {
       if (name === 'electron') return electron
       if (name === 'path') return path
+      if (name === 'fs') return { existsSync: file => packaged && path.basename(file) === 'app-update.yml' }
       if (name === 'electron-updater') return { autoUpdater: updater }
       if (name === './ipc/channels') return { CHANNELS }
       if (name === './services/MergeWindowService') return { MergeWindowService: class { register() {} closeWithParent() {} } }

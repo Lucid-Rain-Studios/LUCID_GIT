@@ -4,6 +4,7 @@ import { usePRReviewStore } from '@/stores/prReviewStore'
 // Typed wrappers around window.lucidGit.*
 import type { IndexDiagnosis, IndexRepairResult, IndexRecoveryBlockers, IndexLockRecoveryResult, RecoveryGitTask } from '../electron/indexRecoveryTypes'
 import type { BlueprintRequest, BlueprintComparison } from '../electron/blueprintTypes'
+import { runFetch, type FetchActivity } from './lib/fetchActivity'
 import { isCancellation } from '../electron/cancellation'
 import { createBlueprintClient } from './lib/blueprintClient'
 import { observeRepositoryDiagnostic } from './stores/repositoryIssueStore'
@@ -732,7 +733,7 @@ export interface LucidGitAPI {
   isRepo: (repoPath: string) => Promise<boolean>
   repoRoot: (repoPath: string) => Promise<string>
   clone: (args: { url: string; dir: string; depth?: number }) => Promise<void>
-  status: (repoPath: string, panel?: boolean) => Promise<FileStatus[]>
+  status: (repoPath: string, panel?: boolean, background?: boolean) => Promise<FileStatus[]>
   diagnoseIndex: (repoPath: string) => Promise<IndexDiagnosis>
   repairIndex: (repoPath: string, token: string) => Promise<IndexRepairResult>
   undoIndexRepair: (repoPath: string, id: string) => Promise<void>
@@ -746,7 +747,7 @@ export interface LucidGitAPI {
   push: (repoPath: string, force?: boolean, lockOverride?: PushLockOverride) => Promise<void>
   pushLockCheck: (repoPath: string) => Promise<PushLockCheck>
   pull: (repoPath: string) => Promise<void>
-  fetch: (repoPath: string, background?: boolean) => Promise<void>
+  fetch: (repoPath: string, background?: boolean, activity?: (data: FetchActivity) => void) => Promise<void>
   log: (repoPath: string, args?: { limit?: number; all?: boolean; filePath?: string; refs?: string[]; since?: string; until?: string }) => Promise<CommitEntry[]>
   changelog: (repoPath: string, query: ChangelogQuery) => Promise<ChangelogEntry[]>
   commitFiles: (repoPath: string, hash: string) => Promise<CommitFileChange[]>
@@ -1076,7 +1077,9 @@ function wrapApi<T extends LucidGitAPI>(api: T, owner?: 'pr' | 'background'): T 
         }
         const finish = () => { if (requestKey && diagnosticRequests.get(requestKey) === request) diagnosticRequests.delete(requestKey) }
         try {
-          const result = value.apply(api, args)
+          const result = key === 'fetch'
+            ? runFetch(String(args[0]), update => api.fetch(String(args[0]), !!args[1], update))
+            : value.apply(api, args)
           if (result && typeof result.then === 'function') {
             return result.then((value: unknown) => { observe(value); return value }).catch((error: unknown) => {
               observe(error, true)

@@ -10,6 +10,7 @@ import { useDialogStore } from '@/stores/dialogStore'
 import { usePRStore } from '@/stores/prStore'
 import { ContributionGraph } from './ContributionGraph'
 import { PotentialConflictsDialog } from './PotentialConflictsDialog'
+import { useFetchBusy } from '@/lib/fetchActivity'
 import { getLastFetch, markFetchPerformed, onFetchPerformed } from '@/lib/fetchState'
 import {
   canCreatePR,
@@ -239,7 +240,8 @@ export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
 
   const TWO_DAYS  = 2 * 24 * 60 * 60 * 1000
   const behind    = effectiveSync?.behind ?? 0
-  const busyState = effectiveBusy
+  const fetching = useFetchBusy(repoPath)
+  const busyState = fetching && effectiveBusy === 'idle' ? 'fetch' : effectiveBusy
   const canCreatePRNow = canCreatePR(!!ghSlug, currentBranch, busyState)
   const stalePull = behind > 0 && (lastPull === null || Date.now() - lastPull > TWO_DAYS)
   void topBarTick
