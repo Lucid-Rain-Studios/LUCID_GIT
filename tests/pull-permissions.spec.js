@@ -110,3 +110,65 @@ test('a moved remote target falls back to native permission handling', async () 
   expect(steps).toContain('Checking all LFS file permissions')
   expect(writable(repo, 'extra.uasset')).toBe(false)
 })
+
+test('pull reports real git phases, identifies a slow hook and leaves a custom hook intact', async () => {
+  const { repo } = fixture()
+  fs.writeFileSync(path.join(repo, '.git/hooks/post-merge'), '#!/bin/sh\n"' + process.execPath.replaceAll('\\', '/') + '" -e "setTimeout(() => {}, 5400)"\n')
+  const info = logService.info, warn = logService.warn, logs = [], steps = []
+  logService.info = logService.warn = (tag, message) => logs.push([tag, message])
+  try { await gitService.pull(repo, step => steps.push(step)) }
+  finally { logService.info = info; logService.warn = warn }
+  const timing = JSON.parse(logs.find(([tag]) => tag === 'git.pull.timings')[1])
+  expect(timing).toMatchObject({ fetch: { count: 1 }, merge: { count: 1 } })
+  expect(timing['post-merge'].longestMs).toBeGreaterThanOrEqual(5000)
+  expect(logs.filter(([tag]) => tag === 'git.pull.hook')).toHaveLength(1)
+  expect(steps.some(step => step.label.includes('post-merge'))).toBe(true)
+  expect(steps.filter(step => step.id.startsWith('pull-')).every(step =>
+    step.progress === undefined && step.overallProgress === undefined)).toBe(true)
+})
+
+test('native merge hook revisits unrelated lockable files even with no content changes', async () => {
+  const { repo } = fixture()
+  const file = 'local.uasset'
+  git(repo, 'restore', file)
+  fs.chmodSync(path.join(repo, file), 0o644)
+  expect(writable(repo, file)).toBe(true)
+  git(repo, 'lfs', 'post-merge', '0')
+  expect(fs.readFileSync(path.join(repo, file), 'utf8')).toBe('base')
+  expect(writable(repo, file)).toBe(false)
+})
+
+test('pull trace strips split credentials and retains ordinary progress and failures', () => {
+  const { PullTrace } = require(path.join(DIST, 'util/pull-trace'))
+  const trace = new PullTrace()
+  const raw = Buffer.from('Receiving objects: 20%\r{"event":"start","argv":["secret"]}\n' +
+    '{"event":"child_start","sid":"one","child_id":1,"argv":["secret"]}\n' +
+    '{"event":"child_exit","sid":"one","child_id":1,"t_rel":0.42,"code":0}\n' +
+    'fatal: failed é')
+  const logs = [], info = logService.info
+  logService.info = (tag, message) => logs.push(message)
+  try {
+    const output = Array.from(raw, byte => trace.stderr(Buffer.from([byte]))).join('') + trace.stderr()
+    trace.close()
+    expect(output).toBe('Receiving objects: 20%\rfatal: failed é')
+    expect(logs.join('')).not.toContain('secret')
+    expect(JSON.parse(logs[0]).other.totalMs).toBe(420)
+  } finally { logService.info = info }
+})
+
+test('a quiet pull shows the last reported phase and elapsed time without predicting an ETA', () => {
+  const { component } = require('./renderer-harness')
+  const now = Date.now()
+  const operation = { isRunning: true, label: 'Pulling…', startedAt: now - 54000, latestStepAt: now - 30000,
+    latestStep: { id: 'receive', label: 'Receiving remote objects', progress: 12 } }
+  const view = component('src/components/layout/StatusBar.tsx', {
+    '@/stores/repoStore': { useRepoStore: () => ({}) },
+    '@/stores/operationStore': { useOperationStore: () => operation },
+    '@/stores/authStore': { useAuthStore: () => ({ repoPermissions: {}, permissionFetching: {} }) },
+    '@/lib/fetchActivity': { useFetchActivity: () => undefined },
+  }, { __APP_VERSION__: 'test' })
+  const text = JSON.stringify(view.render('StatusBar'))
+  expect(text).toContain('Receiving remote objects')
+  expect(text).toMatch(/5[45]s/)
+  expect(text).not.toMatch(/Waiting for remote|s left|% overall/)
+})

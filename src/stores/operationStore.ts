@@ -47,15 +47,8 @@ function weightedProgress(operationLabel: string, step: OperationStep): number |
     if (id === 'unlock-batch') return 97 + p * 0.03
   }
 
-  if (isPull) {
-    if (id === 'pull-checkpoint') return 3
-    if (id === 'pull-auth') return 6
-    if (id === 'pull-connect') return 12
-    if (id === 'receive') return 12 + p * 0.58
-    if (id === 'resolve') return 70 + p * 0.15
-    if (id === 'lfs-down') return 12 + p * 0.73
-    if (id === 'checkout' || id === 'update-files') return 85 + p * 0.14
-  }
+  // Git percentages describe individual phases. A hook can still take minutes.
+  if (isPull) return undefined
 
   return step.overallProgress ?? step.progress
 }

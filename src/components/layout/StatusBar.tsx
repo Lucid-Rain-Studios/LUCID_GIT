@@ -21,7 +21,7 @@ const ROLE_LABELS: Record<string, string> = { admin: 'Admin', write: 'Collaborat
 export function StatusBar() {
   const { currentBranch, repoPath } = useRepoStore()
   const fetchBusy = !!useFetchActivity(repoPath)
-  const { isRunning, label, latestStep, startedAt, latestStepAt, feedback } = useOperationStore()
+  const { isRunning, label, latestStep, startedAt, feedback } = useOperationStore()
   const { repoPermissions, permissionFetching, fetchRepoPermission, viewAsRole, setViewAsRole } = useAuthStore()
   const [roleMenuOpen, setRoleMenuOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -77,14 +77,13 @@ export function StatusBar() {
     : null
   const elapsedSeconds = startedAt ? Math.max(0, Math.floor((clock - startedAt) / 1000)) : 0
   const elapsedText = elapsedSeconds >= 60 ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s` : `${elapsedSeconds}s`
-  const etaSeconds = overallProgress !== undefined && overallProgress >= 5 && overallProgress < 100 && elapsedSeconds >= 2
+  const pulling = /pull/i.test(label) || latestStep?.id.startsWith('pull-')
+  const etaSeconds = !pulling && overallProgress !== undefined && overallProgress >= 5 && overallProgress < 100 && elapsedSeconds >= 2
     ? Math.max(1, Math.round(elapsedSeconds * (100 - overallProgress) / overallProgress))
     : null
   const etaText = etaSeconds === null ? null : etaSeconds >= 60
     ? `~${Math.floor(etaSeconds / 60)}m ${etaSeconds % 60}s left`
     : `~${etaSeconds}s left`
-  const waiting = latestStepAt !== null && clock - latestStepAt > 2_500
-    && /connect|remote|credential|prepar/i.test(stepLabel)
 
   // Detail strings that look like file paths get compacted (parent/.../file)
   // so the status bar stays readable even for deeply-nested paths.
@@ -109,9 +108,8 @@ export function StatusBar() {
 
   const transferDetail = displayDetail && /(?:[KMGT]i?B|bytes)(?:\/s|\/sec)?/i.test(displayDetail) ? displayDetail : null
   const contextualDetail = transferDetail ?? (isPathLikeDetail ? displayDetail : null)
-  const phaseLabel = waiting ? 'Waiting for remote' : stepLabel
   const displayText = [
-    phaseLabel,
+    stepLabel,
     pctText,
     countText,
     contextualDetail,

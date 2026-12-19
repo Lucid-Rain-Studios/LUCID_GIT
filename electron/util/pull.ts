@@ -1,3 +1,4 @@
+import { PullTrace } from './pull-trace'
 import { stockLfsHook, changedPaths, reconcile } from './checkout-permissions'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -43,20 +44,25 @@ export async function runPull(repo: string, before: Start, auth: string[], recon
     const stamp = (await fs.stat(path.join(before.gitDir, file)).catch(() => null))?.mtimeMs
     return stamp && stamp >= started ? Math.round(stamp - started) : undefined
   }
+  const trace = new PullTrace(progress)
   let closed = false
   const timer = setInterval(async () => {
-    if (await marker('logs/HEAD') === undefined || closed) return
-    clearInterval(timer)
-    progress?.({ id: 'pull-hooks', label: 'Finishing Git hooks and cleanup', status: 'running', overallProgress: 98 })
+    const [fetch, head] = await Promise.all([marker('FETCH_HEAD'), marker('logs/HEAD')])
+    if (closed) return
+    if (head !== undefined) {
+      clearInterval(timer)
+      trace.headUpdated()
+    } else if (fetch !== undefined) trace.fetched()
   }, 1500)
   let failure: { error: unknown } | undefined
   try {
     const options = scoped ? ['-c', 'lfs.setlockablereadonly=false'] : []
-    await execWithProgress([...auth, ...options, 'pull', ...reconcileArgs, ...(scoped ? ['--ff-only'] : []), '--progress'], repo, observe)
+    await execWithProgress([...auth, ...options, 'pull', ...reconcileArgs, ...(scoped ? ['--ff-only'] : []), '--progress'], repo, observe, undefined, undefined, trace)
   } catch (error) {
     failure = { error }
   } finally {
     closed = true
+    trace.close()
     clearInterval(timer)
   }
   const elapsed = Date.now() - started
@@ -72,12 +78,12 @@ export async function runPull(repo: string, before: Start, auth: string[], recon
       // A refused merge must not change permissions on existing local edits.
       if (actual !== before.head) {
         if (actual !== scoped.target) throw new Error('Pull target changed')
-        progress?.({ id: 'pull-permissions', label: 'Checking incoming file permissions', status: 'running', overallProgress: 99 })
+        progress?.({ id: 'pull-permissions', label: 'Checking incoming file permissions', status: 'running' })
         await reconcile(repo, scoped.files, progress)
         logService.info('git.pull', 'Checked ' + scoped.files.length + ' incoming paths in ' + (Date.now() - start) + 'ms')
       }
     } catch {
-      progress?.({ id: 'pull-permissions', label: 'Checking all LFS file permissions', status: 'running', overallProgress: 99 })
+      progress?.({ id: 'pull-permissions', label: 'Checking all LFS file permissions', status: 'running' })
       logService.warn('git.pull', 'Scoped check unavailable. Running native LFS permission check.')
       try {
         await exec(['lfs', 'post-merge', '0'], repo)

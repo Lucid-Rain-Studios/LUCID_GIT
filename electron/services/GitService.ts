@@ -1157,12 +1157,12 @@ class GitService {
   /** Pull current branch. Streams progress. */
   async pull(repoPath: string, onProgress?: ProgressCallback): Promise<void> {
     return guardedMergeOperation(repoPath, 'pull', async before => {
-      onProgress?.({ id: 'pull-auth', label: 'Preparing credentials', status: 'running', progress: 6 })
+      onProgress?.({ id: 'pull-auth', label: 'Preparing credentials', status: 'running' })
       const token = await authService.getCurrentToken()
       const reconcile = await this.pullReconcileArgs(repoPath)
       try {
         const remoteUrl = await this.getRemoteUrl(repoPath)
-        onProgress?.({ id: 'pull-connect', label: 'Connecting to remote', status: 'running', progress: 12 })
+        onProgress?.({ id: 'pull-connect', label: 'Preparing pull', status: 'running' })
         await this.withRemote(repoPath, () => this.withStalePackRetry(repoPath,
           () => runPull(repoPath, before, gitAuthArgs(token, remoteUrl), reconcile, onProgress),
           onProgress,

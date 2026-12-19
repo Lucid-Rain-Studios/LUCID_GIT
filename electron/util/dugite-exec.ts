@@ -1,3 +1,4 @@
+import type { PullTrace } from './pull-trace'
 import { GitProcess } from 'dugite'
 import path from 'path'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -539,8 +540,9 @@ export async function execWithProgress(
   onProgress?: ProgressCallback,
   onSpawn?: (task: Pick<RecoveryGitTask, "pid" | "startedAt">) => void,
   onOutput?: () => void,
+  trace?: PullTrace,
 ): Promise<{ stdout: string; stderr: string }> {
-  return trackGitOp(repoPath, () => execWithProgressInner(args, repoPath, onProgress, onSpawn, onOutput))
+  return trackGitOp(repoPath, () => execWithProgressInner(args, repoPath, onProgress, onSpawn, onOutput, trace))
 }
 
 async function execWithProgressInner(
@@ -549,12 +551,27 @@ async function execWithProgressInner(
   onProgress?: ProgressCallback,
   onSpawn?: (task: Pick<RecoveryGitTask, "pid" | "startedAt">) => void,
   onOutput?: () => void,
+  trace?: PullTrace,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const proc = GitProcess.spawn(args, repoPath, {
+    // Git Trace2 includes argv. Keep the auth header out of those records.
+    const env: Record<string, string> = {}
+    const command = args.slice()
+    if (trace) {
+      env.GIT_TRACE2_EVENT = '2'
+      env.GIT_TRACE2_EVENT_NESTING = '0'
+      const index = args.findIndex(arg => /^http\..*extraheader=/i.test(arg))
+      if (index > 0 && args[index - 1] === '-c') {
+        const split = args[index].indexOf('=')
+        env.LUCID_PULL_HEADER = args[index].slice(split + 1)
+        command.splice(index - 1, 2, '--config-env=' + args[index].slice(0, split) + '=LUCID_PULL_HEADER')
+      }
+    }
+    const proc = GitProcess.spawn(command, repoPath, {
       env: {
         ...process.env,
         ...GIT_BASE_ENV,
+        ...env,
         // git-lfs checks isatty and silently drops its whole progress meter
         // (both the checkout-time "Filtering content" smudge line and
         // "Downloading LFS objects" from a plain `lfs pull`) when stdio isn't
@@ -631,7 +648,8 @@ async function execWithProgressInner(
 
     proc.stderr?.on('data', (chunk: Buffer) => {
       onOutput?.()
-      const text = chunk.toString()
+      const text = trace ? trace.stderr(chunk) : chunk.toString()
+      if (!text) return
       stderr += text
       scanForProgress('stderr', text)
     })
@@ -642,6 +660,7 @@ async function execWithProgressInner(
     })
 
     proc.on('close', (code: number | null) => {
+      if (trace) stderr += trace.stderr()
       scanForProgress('stdout', '', true)
       scanForProgress('stderr', '', true)
       clearTimeout(progressTimer)

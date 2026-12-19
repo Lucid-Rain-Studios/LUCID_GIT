@@ -78,7 +78,7 @@ export async function reconcile(repo: string, files: string[], progress?: Progre
       for (const result of results) if (result.status === 'rejected') throw result.reason
       if (i % 256 === 0 || i + batch.length === files.length) {
         progress?.({ id: 'pull-permissions', label: 'Checking incoming file permissions', status: 'running',
-          current: i + batch.length, total: files.length, overallProgress: 99 })
+          current: i + batch.length, total: files.length })
       }
     }
   })
