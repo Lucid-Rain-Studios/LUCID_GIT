@@ -9,15 +9,16 @@ import { nulPaths } from './git-paths'
 
 // Stock Git LFS scripts, LF normalized. Unknown scripts keep their
 // original environment, even if they also happen to invoke git-lfs.
+const stockCommit = 'f3eb4d1f62924c09d481a0563a84b158c66eb2feb3431cfdb3e6760aab4d661d'
 const stockMerge = 'cecb594e8fa65831654fc95e96db9f1249e09c52810c6fbb2b428280aac22158'
 const stockCheckout = '8d606e58cce98604696a4abcf3ae1ebde6f9f31ac72bb0d44e2444cc39f26030'
 
-export async function stockLfsHook(gitDir: string, kind: 'post-merge' | 'post-checkout') {
+export async function stockLfsHook(gitDir: string, kind: 'post-merge' | 'post-checkout' | 'post-commit') {
   const hook = path.join(gitDir, 'hooks', kind)
   const stat = await fs.lstat(hook)
   if (!stat.isFile() || stat.size > 1024 || (process.platform !== 'win32' && !(stat.mode & 0o111))) return
   const hash = createHash('sha256').update((await fs.readFile(hook, 'utf8')).replace(/\r\n/g, '\n')).digest('hex')
-  return hash === (kind === 'post-merge' ? stockMerge : stockCheckout)
+  return hash === (kind === 'post-merge' ? stockMerge : kind === 'post-commit' ? stockCommit : stockCheckout)
 }
 
 export async function canScopeCheckout(repo: string) {
