@@ -122,6 +122,57 @@ test('LG-038 lock polling reports failure without inventing removals or unlock n
   expect(lockService.prevLocks.get('repo')).toEqual(original); expect(notifications).toEqual([]); lockService.stopPolling('repo')
 })
 
+test('large Unreal lock changes yield during file checks and batch notifications and history', async () => {
+  const notices = [], hooks = [], history = []
+  let active = 0, peak = 0, transactions = 0
+  const db = {
+    prepare: () => ({ run: (...args) => history.push(args) }),
+    transaction: write => () => { transactions++; write() },
+  }
+  const { heatmapService } = component('electron/services/HeatmapService.ts', {
+    '../db/database': { getDb: () => db },
+  }).exports
+  const locks = Array.from({ length: 9000 }, (_, i) => ({
+    id: String(i), path: 'Content/' + i + '.uasset', owner: { name: 'artist' },
+  }))
+  const { lockService } = component('electron/services/LockService.ts', {
+    'node:fs': { promises: { lstat: async file => {
+      active++
+      peak = Math.max(peak, active)
+      await flush()
+      active--
+      if (file.endsWith('/0.uasset') || file.endsWith('\\0.uasset')) throw Object.assign(Error(), { code: 'ENOENT' })
+      return { isFile: () => true, mode: 0o644 }
+    } } },
+    electron: { BrowserWindow: { getAllWindows: () => [] } },
+    '../util/dugite-exec': {
+      gitAuthArgs: () => [], withGitTimeout: fn => fn(),
+      exec: async () => ({ stdout: JSON.stringify({ ours: [], theirs: locks }) }),
+    },
+    './GitService': { gitService: { getRemoteUrl: async () => null } },
+    './AuthService': { authService: { getCurrentToken: async () => null, listAccounts: () => ({ accounts: [] }) } },
+    './NotificationService': { notificationService: { push: (...args) => notices.push(args) } },
+    './WebhookService': { webhookService: { send: async (...args) => hooks.push(args) } },
+    './HeatmapService': { heatmapService },
+  }).exports
+  lockService.pollTokens.set('repo', {})
+  lockService.prevLocks.set('repo', locks.map(lock => ({ ...lock, id: 'old-' + lock.id, owner: { name: 'artist', login: 'artist' } })))
+  await lockService.poll('repo')
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThanOrEqual(32)
+  const snapshot = lockService.prevLocks.get('repo')
+  expect(snapshot[0].isGhost).toBe(true)
+  expect(snapshot[1].isGhost).toBe(false)
+  expect(snapshot.map(lock => lock.id)).toEqual(locks.map(lock => lock.id))
+  expect(notices.map(args => args[2])).toEqual(['9000 files locked', '9000 files unlocked'])
+  expect(hooks.map(args => args[1])).toEqual(['fileLocked', 'fileUnlocked'])
+  expect(transactions).toBe(Math.ceil(18000 / 512))
+  expect(history).toHaveLength(18000)
+  await lockService.poll('repo')
+  expect(transactions).toBe(Math.ceil(18000 / 512))
+  expect(notices).toHaveLength(2)
+})
+
 test('13 missing locks require sustained ownership loss before notifying the owner', async () => {
   const notifications = []
   const { lockService } = component('electron/services/LockService.ts', {
@@ -130,7 +181,7 @@ test('13 missing locks require sustained ownership loss before notifying the own
     './NotificationService': { notificationService: { push: noop } },
     './DesktopNotificationService': { desktopNotificationService: { notify: opts => notifications.push(opts) } },
     './WebhookService': { webhookService: { send: async () => {} } },
-    './HeatmapService': { heatmapService: { recordLockEvent: noop } },
+    './HeatmapService': { heatmapService: { recordLockEvents: noop } },
   }, { setInterval: () => 1, clearInterval: noop }).exports
   const original = Array.from({ length: 13 }, (_, i) => ({ id: String(i), path: i + '.uasset', owner: { login: 'fieryben', name: 'fieryben' } }))
   let snapshot = original

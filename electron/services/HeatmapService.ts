@@ -46,10 +46,20 @@ export interface HeatmapTimelineEntry {
 class HeatmapService {
 
   recordLockEvent(e: LockEventRecord): void {
+    this.recordLockEvents([e])
+  }
+
+  recordLockEvents(events: LockEventRecord[]): void {
     try {
-      getDb().prepare(
+      const db = getDb()
+      const insert = db.prepare(
         'INSERT OR IGNORE INTO lock_events (repo_path, file_path, event_type, actor_login, actor_name, timestamp, duration_ms, lock_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(e.repoPath, e.filePath, e.eventType, e.actorLogin, e.actorName, e.timestamp, e.durationMs, e.lockId ?? '')
+      )
+      const write = (e: LockEventRecord) => insert.run(
+        e.repoPath, e.filePath, e.eventType, e.actorLogin, e.actorName, e.timestamp, e.durationMs, e.lockId ?? ''
+      )
+      if (events.length === 1) write(events[0])
+      else db.transaction(() => events.forEach(write))()
     } catch { /* ignore DB errors — non-critical */ }
   }
 

@@ -2,15 +2,16 @@ import { isGitHubLockOwner } from '../util/github-login'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { BrowserWindow } from 'electron'
 import { exec, execWithStdin, gitAuthArgs, withGitTimeout } from '../util/dugite-exec'
 import { authService } from './AuthService'
 import { CHANNELS } from '../ipc/channels'
-import type { Lock, OperationStep } from '../types'
+import type { Lock, LockChange, OperationStep } from '../types'
 import { notificationService } from './NotificationService'
 import { desktopNotificationService } from './DesktopNotificationService'
 import { webhookService } from './WebhookService'
-import { heatmapService } from './HeatmapService'
+import { heatmapService, type LockEventRecord } from './HeatmapService'
 import { gitService } from './GitService'
 import { performanceService } from './PerformanceService'
 import { prepareUnlockPermissions } from '../util/unlock-permissions'
@@ -40,6 +41,9 @@ export interface BulkUnlockResult {
   locks?: Lock[]
   refreshError?: string
 }
+
+// Large repositories can take over a minute to page through server locks.
+const LOCK_LIST_TIMEOUT_MS = 180_000
 
 type ProgressCallback = (step: OperationStep) => void
 
@@ -139,9 +143,8 @@ class LockService {
     if (pending && pending.accountId === accountId) return pending.promise
     // The deadline belongs to the listing, not time spent waiting for an
     // existing LFS operation. Share refreshes without reusing stale results.
-    // Large repositories can take over a minute to page through server locks.
     const list = () => withGitTimeout(
-      () => this.listLocksUnguarded(repoPath, undefined, true), 180_000, 'lock:list',
+      () => this.listLocksUnguarded(repoPath, undefined, true), LOCK_LIST_TIMEOUT_MS, 'lock:list',
     )
     const promise = this.withLfsLock(repoPath, async () => {
       try {
@@ -184,10 +187,15 @@ class LockService {
       }>
       if (!Array.isArray(raw) || raw.some(l => !l || typeof l.id !== 'string' || typeof l.path !== 'string' || typeof l.owner?.name !== 'string')) throw new Error('Invalid Git LFS lock response')
       const readOnlyOwned: string[] = []
-      const locks = raw.map((l, index) => {
+      const locks: Lock[] = []
+      // Limit outstanding filesystem work even for project-wide redirector edits.
+      const inspect = async (l: typeof raw[number], index: number): Promise<Lock> => {
         const normalizedPath = l.path.replace(/\\/g, '/')
         const fullPath = path.join(repoPath, normalizedPath)
-        const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false })
+        const stat = await fs.promises.lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined
+          throw error
+        })
         if (repairOwnedPermissions && index < ours.length && stat?.isFile() && !(stat.mode & 0o200)) {
           readOnlyOwned.push(normalizedPath)
         }
@@ -198,7 +206,12 @@ class LockService {
           lockedAt: l.locked_at,
           isGhost:  !stat,
         }
-      })
+      }
+      const batchSize = 32
+      for (let start = 0; start < raw.length; start += batchSize) {
+        const batch = raw.slice(start, start + batchSize)
+        locks.push(...await Promise.all(batch.map((lock, offset) => inspect(lock, start + offset))))
+      }
       if (readOnlyOwned.length) {
         const permissions = await prepareUnlockPermissions(repoPath, readOnlyOwned)
         for (const file of readOnlyOwned) await permissions.apply(file, true)
@@ -324,7 +337,7 @@ class LockService {
               await gitService.lfsLocksMaintenance(repoPath, true)
               return this.listLocksUnguarded(repoPath, { token, remoteUrl, verify: true })
             }
-          }, 30_000, 'lock:batch-refresh')
+          }, LOCK_LIST_TIMEOUT_MS, 'lock:batch-refresh')
           result.locks = refreshed
           const lockedPaths = new Set(refreshed.map(lock => lock.path))
           for (const { target, stepId } of staleTargets) {
@@ -640,22 +653,24 @@ class LockService {
     if (this.pollTokens.get(repoPath) !== token) return
     const previous = this.prevLocks.get(repoPath) ?? []
 
-    // New locks since last poll
-    for (const lock of current) {
-      if (!previous.find(l => l.id === lock.id)) {
-        const title = `${lock.owner.name} locked a file`
-        const body  = lock.path
-        const n = notificationService.push(repoPath, 'lock', title, body, { ownerLogin: lock.owner.login })
-        this.emitNotification(n)
-        webhookService.send(repoPath, 'fileLocked', title, body).catch(() => {})
-        const now = Date.now()
-        this.lockTimestamps.set(`${repoPath}::${lock.id}`, now)
-        heatmapService.recordLockEvent({
-          repoPath, filePath: lock.path, eventType: 'locked', lockId: lock.id,
-          actorLogin: lock.owner.login, actorName: lock.owner.name,
-          timestamp: now, durationMs: 0,
-        })
-      }
+    const previousIds = new Set(previous.map(lock => lock.id))
+    const currentIds = new Set(current.map(lock => lock.id))
+    const added = current.filter(lock => !previousIds.has(lock.id))
+    const released = previous.filter(lock => !currentIds.has(lock.id))
+    const events: LockEventRecord[] = []
+    const now = Date.now()
+    this.notifyLockChanges(repoPath, added, 'lock')
+    // A file the user asked to hear about must be named even in a large release.
+    const watched = new Set(this.watchedFiles.filter(w => w.repoPath === repoPath).map(w => w.filePath))
+    this.notifyLockChanges(repoPath, released.filter(lock => watched.has(lock.path)), 'unlock', true)
+    this.notifyLockChanges(repoPath, released.filter(lock => !watched.has(lock.path)), 'unlock')
+    for (const lock of added) {
+      this.lockTimestamps.set(`${repoPath}::${lock.id}`, now)
+      events.push({
+        repoPath, filePath: lock.path, eventType: 'locked', lockId: lock.id,
+        actorLogin: lock.owner.login, actorName: lock.owner.name,
+        timestamp: now, durationMs: 0,
+      })
     }
 
     // Released locks since last poll
@@ -665,44 +680,32 @@ class LockService {
     const externalUnlocksOfMine = pending && pending.login === currentUserLogin
       ? pending.paths.filter(file => !ownedPaths.has(file)) : []
     const missing: string[] = []
-    for (const lock of previous) {
-      if (!current.find(l => l.id === lock.id)) {
-        const title = 'File unlocked'
-        const body  = `${lock.path} released by ${lock.owner.name}`
-        const n = notificationService.push(repoPath, 'unlock', title, body)
-        this.emitNotification(n)
-        webhookService.send(repoPath, 'fileUnlocked', title, body).catch(() => {})
-        const now = Date.now()
-        const lockedAt = this.lockTimestamps.get(`${repoPath}::${lock.id}`) ?? now
-        this.lockTimestamps.delete(`${repoPath}::${lock.id}`)
-        heatmapService.recordLockEvent({
-          repoPath, filePath: lock.path, eventType: 'unlocked', lockId: lock.id,
-          actorLogin: lock.owner.login, actorName: lock.owner.name,
-          timestamp: now, durationMs: now - lockedAt,
-        })
+    for (const lock of released) {
+      const lockedAt = this.lockTimestamps.get(`${repoPath}::${lock.id}`) ?? now
+      this.lockTimestamps.delete(`${repoPath}::${lock.id}`)
+      events.push({
+        repoPath, filePath: lock.path, eventType: 'unlocked', lockId: lock.id,
+        actorLogin: lock.owner.login, actorName: lock.owner.name,
+        timestamp: now, durationMs: now - lockedAt,
+      })
 
-        // External-unlock-of-your-lock detection: if a lock you owned just
-        // disappeared and you didn't initiate the unlock yourself within the
-        // grace window, collect it for a single bundled toast below so a
-        // batch force-unlock doesn't spam the OS notification center.
-        if (isGitHubLockOwner(lock, currentUserLogin)) {
-          const key = `${repoPath}::${lock.path}`
-          const selfUnlockedAt = this.recentSelfUnlocks.get(key)
-          if (selfUnlockedAt !== undefined && now - selfUnlockedAt < SELF_UNLOCK_GRACE_MS) {
-            this.recentSelfUnlocks.delete(key)
-          } else if (!ownedPaths.has(lock.path)) {
-            missing.push(lock.path)
-          }
-        }
-
-        // High-priority notification if this file was being watched
-        const watchIdx = this.watchedFiles.findIndex(
-          w => w.repoPath === repoPath && w.filePath === lock.path
-        )
-        if (watchIdx >= 0) {
-          this.watchedFiles.splice(watchIdx, 1)
+      // External-unlock-of-your-lock detection: if a lock you owned just
+      // disappeared and you didn't initiate the unlock yourself within the
+      // grace window, collect it for a single bundled toast below so a
+      // batch force-unlock doesn't spam the OS notification center.
+      if (isGitHubLockOwner(lock, currentUserLogin)) {
+        const key = `${repoPath}::${lock.path}`
+        const selfUnlockedAt = this.recentSelfUnlocks.get(key)
+        if (selfUnlockedAt !== undefined && now - selfUnlockedAt < SELF_UNLOCK_GRACE_MS) {
+          this.recentSelfUnlocks.delete(key)
+        } else if (!ownedPaths.has(lock.path)) {
+          missing.push(lock.path)
         }
       }
+    }
+    if (released.length && this.watchedFiles.length) {
+      const paths = new Set(released.map(lock => lock.path))
+      this.watchedFiles = this.watchedFiles.filter(w => w.repoPath !== repoPath || !paths.has(w.filePath))
     }
 
     // Confirm loss of ownership on the next scheduled successful poll. A
@@ -733,6 +736,13 @@ class LockService {
 
     this.prevLocks.set(repoPath, current)
     this.broadcastLocks(repoPath, current)
+
+    // Publish the snapshot before yielding so a later poll sees the new baseline.
+    const historyBatchSize = 512
+    for (let start = 0; start < events.length; start += historyBatchSize) {
+      if (start) await yieldToEventLoop()
+      heatmapService.recordLockEvents(events.slice(start, start + historyBatchSize))
+    }
   }
 
   private currentUserLogin(): string | null {
@@ -741,6 +751,31 @@ class LockService {
       return accounts.find(a => a.userId === currentAccountId)?.login ?? null
     } catch {
       return null
+    }
+  }
+
+  private notifyLockChanges(repoPath: string, changes: Lock[], type: 'lock' | 'unlock', watched = false): void {
+    const locked = type === 'lock'
+    const send = (title: string, body: string, meta?: Record<string, unknown>, lockChanges?: LockChange[], webhookBody = body) => {
+      const notification = notificationService.push(repoPath, type, title, body, meta)
+      this.emitNotification(lockChanges ? { ...notification, lockChanges } : notification)
+      webhookService.send(repoPath, locked ? 'fileLocked' : 'fileUnlocked', title, webhookBody).catch(() => {})
+    }
+    // Bound JSON writes, renderer updates and webhook requests per poll.
+    if (changes.length > 5) {
+      const title = `${changes.length} ${watched ? 'watched ' : ''}files ${locked ? 'locked' : 'unlocked'}`
+      const sample = changes.slice(0, 3).map(lock => `${lock.path} (${lock.owner.name})`)
+      const summary = `${sample.join(', ')} and ${changes.length - sample.length} more`
+      if (watched) send(title, changes.map(lock => lock.path).join(', '), undefined, undefined, summary)
+      // The renderer needs every path to warn about locks on locally changed
+      // files. Attach them to the event only, never to the saved notification.
+      else send(title, summary, undefined, locked
+        ? changes.map(lock => ({ path: lock.path, ownerLogin: lock.owner.login, ownerName: lock.owner.name })) : undefined)
+      return
+    }
+    for (const lock of changes) {
+      if (locked) send(`${lock.owner.name} locked a file`, lock.path, { ownerLogin: lock.owner.login })
+      else send('File unlocked', `${lock.path} released by ${lock.owner.name}`)
     }
   }
 

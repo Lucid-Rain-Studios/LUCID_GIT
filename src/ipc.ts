@@ -203,6 +203,12 @@ export interface CleanupResult {
   savedBytes: number
 }
 
+export interface LockChange {
+  path: string
+  ownerLogin: string
+  ownerName: string
+}
+
 export interface AppNotification {
   id: number
   type: string
@@ -212,6 +218,8 @@ export interface AppNotification {
   createdAt: string  // ISO date string
   read: boolean
   meta?: Record<string, unknown>  // structured payload for pr-merged / pr-closed
+  /** Every lock behind a summarized 'lock' event. Sent live only, never saved. */
+  lockChanges?: LockChange[]
 }
 
 export interface PRMonitorMergedInfo {

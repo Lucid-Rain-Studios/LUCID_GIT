@@ -868,7 +868,10 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   handle(CHANNELS.LOCK_LIST, async (_event, repoPath: string) => {
     // LockService owns the deadline inside its LFS queue. An outer deadline
     // would abandon queued work and let it start after the caller timed out.
-    return withRepoSlot(repoPath, 'read', () => lockService.listLocks(repoPath))
+    // Let a running write finish first, but do not hold the slot while listing:
+    // a listing can take minutes, cannot be pre-empted, and would time out writes.
+    await withRepoSlot(repoPath, 'read', async () => {}, undefined, CHANNELS.LOCK_LIST)
+    return lockService.listLocks(repoPath)
   })
 
   handle(CHANNELS.LOCK_FILE, async (event, repoPath: string, filePath: string) => {

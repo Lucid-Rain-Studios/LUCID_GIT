@@ -9,6 +9,17 @@ test.afterAll(() => { databases.forEach(db => db.close()); cleanup() })
 
 function setup(legacy = false) {
   const db = new DatabaseSync(':memory:'); databases.push(db)
+  // Match better-sqlite3's transaction wrapper on the Node SQLite fixture.
+  db.transaction = write => () => {
+    db.exec('BEGIN')
+    try {
+      write()
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
   if (legacy) db.exec(`
     CREATE TABLE lock_events (id INTEGER PRIMARY KEY, repo_path TEXT, file_path TEXT, event_type TEXT, actor_login TEXT, actor_name TEXT, timestamp INTEGER, duration_ms INTEGER);
     CREATE TABLE conflict_events (id INTEGER PRIMARY KEY, repo_path TEXT, file_path TEXT, our_branch TEXT, their_branch TEXT, conflict_type TEXT, timestamp INTEGER, resolved INTEGER DEFAULT 0);

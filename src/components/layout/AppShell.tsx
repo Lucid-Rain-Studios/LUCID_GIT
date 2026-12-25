@@ -1,4 +1,4 @@
-import { sameGitHubLogin } from '../../../electron/util/github-login'
+import { dirtyFileLockAlert } from '@/lib/lockAlerts'
 import { LocalMergeProgress } from '@/components/merge/LocalMergeProgress'
 import { PRReviewHost } from '@/components/pr/PRReviewTask'
 import { isModalOpen } from '@/lib/useDialogOverlayDismiss'
@@ -322,7 +322,7 @@ export function AppShell() {
   }, [setLocks])
 
   useEffect(() => {
-    const unsub = ipc.onNotification((n: AppNotification) => {
+    const unsub = ipc.onNotification(({ lockChanges, ...n }: AppNotification) => {
       pushNotification(n)
       if (n.type === 'pr-merged') {
         showStatusToast('PR has been approved.')
@@ -369,22 +369,10 @@ export function AppShell() {
       // right place to compute the overlap. Skip self-locks: locking a file
       // you've already started editing is the normal workflow, not a conflict.
       if (n.type === 'lock') {
-        const ownerLogin = (n.meta as { ownerLogin?: string } | undefined)?.ownerLogin
         const auth = useAuthStore.getState()
         const myLogin = auth.accounts.find(a => a.userId === auth.currentAccountId)?.login ?? null
-        const isSelfLock = sameGitHubLogin(ownerLogin, myLogin)
-        if (!isSelfLock) {
-          const lockedPath = n.body.replace(/\\/g, '/')
-          const dirtyPaths = useRepoStore.getState().fileStatus.map(f => f.path.replace(/\\/g, '/'))
-          if (dirtyPaths.includes(lockedPath)) {
-            ipc.notifyDesktop({
-              event:  'lockOnDirtyFile',
-              title:  'Conflict ahead — file locked',
-              body:   `${lockedPath} was locked by ${n.title.replace(/ locked a file$/, '')}`,
-              urgent: true,
-            }).catch(() => {})
-          }
-        }
+        const alert = dirtyFileLockAlert({ ...n, lockChanges }, useRepoStore.getState().fileStatus, myLogin)
+        if (alert) ipc.notifyDesktop({ event: 'lockOnDirtyFile', ...alert, urgent: true }).catch(() => {})
       }
     })
     return unsub
