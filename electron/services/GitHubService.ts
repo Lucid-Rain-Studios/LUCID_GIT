@@ -173,10 +173,13 @@ class GitHubService {
       try {
         data = await ghFetch(token, `${root}/commits/${encodeURIComponent(ref)}`) as { sha: string }
       } catch (error) {
-        if (error instanceof GitHubApiError && error.status === 404) {
+        if (error instanceof GitHubApiError && (
+          error.status === 404 ||
+          (error.status === 422 && error.message === 'No commit found for SHA: ' + ref)
+        )) {
           throw new GitHubApiError(index === 1
             ? `PR_HEAD_NOT_PUBLISHED: Source branch "${ref}" is not available on ${args.owner}/${args.repo}. Push this branch before creating its PR.`
-            : `Target branch "${ref}" is not available on ${args.owner}/${args.repo}. Check the target branch and repository access.`, 404)
+            : `Target branch "${ref}" is not available on ${args.owner}/${args.repo}. Check the target branch and repository access.`, error.status)
         }
         throw error
       }

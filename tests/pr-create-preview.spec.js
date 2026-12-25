@@ -84,8 +84,12 @@ test('a missing published source offers an explicit push, then retries without l
   const d = dialog(); let tree = d.render(); d.h.effects[0](); d.h.effects[1]()
   find(tree, n => n.type?.name === 'TextInput').props.onChange('My title')
   find(tree, n => n.type?.name === 'TextArea').props.onChange('My description')
-  d.pending[0].reject(Error('PR_HEAD_NOT_PUBLISHED: Source branch is missing')); await flush()
+  d.pending[0].reject(Error('Error invoking remote method github:compare-pr: GitHubApiError: PR_HEAD_NOT_PUBLISHED: Source branch is missing')); await flush()
   tree = d.render()
+  const alert = find(tree, n => n.props.role === 'alert')
+  expect(find(alert, n => n.props.children[0] === 'Unable to create PR. Please publish the branch before creating a PR.')).toBeTruthy()
+  expect(JSON.stringify(alert)).not.toContain('GitHubApiError')
+  expect(d.button(tree).props.disabled).toBe(true)
   const publish = find(tree, n => n.type?.name === 'Btn' && n.props.label === 'Push branch and retry')
   expect(publish).toBeTruthy(); expect(d.published).toEqual([])
   const pushing = publish.props.onClick(); publish.props.onClick()
@@ -103,9 +107,9 @@ test('a missing published source offers an explicit push, then retries without l
 })
 
 test('GitHub missing source and missing target have distinct guidance and no automatic publication', async () => {
-  for (const missing of ['main', 'dev_Elijah']) {
+  for (const status of [404, 422]) for (const missing of ['main', 'dev_Elijah']) {
     const api = component('electron/services/GitHubService.ts', {
-      '../util/network': { boundedFetch: async url => ({ ok: !url.endsWith('/' + missing), status: 404,
+      '../util/network': { boundedFetch: async url => ({ ok: !url.endsWith('/' + missing), status,
         json: async () => url.endsWith('/' + missing) ? { message: 'No commit found for SHA: ' + missing } : { sha: sha(1) } }) },
     }, { AbortController }).exports.gitHubService
     await expect(api.comparePRCommits('token', args)).rejects.toThrow(missing === 'main' ? 'Target branch' : 'PR_HEAD_NOT_PUBLISHED:')

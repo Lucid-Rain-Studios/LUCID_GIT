@@ -172,6 +172,7 @@ export function PRDialog() {
   const normalizedBase = normalizeBranchName(base)
   const previewKey = JSON.stringify([repoPath, owner, repo, normalizedBase, normalizedHead, currentAccountId])
   const previewReady = preview.key === previewKey && preview.state === 'ready'
+  const unpublishedHead = preview.error?.includes('PR_HEAD_NOT_PUBLISHED:')
   const activePreviewKey = useRef(previewKey)
   activePreviewKey.current = previewKey
   const selectableBranches = Array.from(new Set(
@@ -440,12 +441,16 @@ export function PRDialog() {
             }}>
               <Label>Commits proposed for merge</Label>
               <div style={{ fontSize: 12, color: '#5a6880', marginBottom: 10 }}>
-                Published {normalizedHead} → {normalizedBase}{previewReady ? ` · ${commitCountLabel}` : ''}
+                {previewReady && 'Published '}{normalizedHead} → {normalizedBase}{previewReady ? ` · ${commitCountLabel}` : ''}
               </div>
               {preview.key === previewKey && preview.state === 'error' ? (
                 <div role="alert" style={{ fontSize: 12, color: '#e84545' }}>
-                  Could not compare the published branches. {preview.error?.replace('PR_HEAD_NOT_PUBLISHED: ', '')}
-                  {preview.error?.includes('PR_HEAD_NOT_PUBLISHED:') && (
+                  <div style={{ marginBottom: 8 }}>
+                    {unpublishedHead
+                      ? 'Unable to create PR. Please publish the branch before creating a PR.'
+                      : 'Could not compare the published branches. ' + preview.error}
+                  </div>
+                  {unpublishedHead && (
                     <Btn label={publishing ? 'Pushing branch…' : 'Push branch and retry'} onClick={publishBranch} disabled={busy || publishing} />
                   )}
                   <Btn label="Retry preview" onClick={() => setPreviewRetry(value => value + 1)} disabled={busy || publishing} />
