@@ -26,7 +26,7 @@ function setup({ focused = true, pauseFails = false } = {}) {
     },
     clearTimeout: id => timers.delete(id),
   }).exports
-  return { state: store.getState, ipcCalls, timers, advance: ms => { now += ms } }
+  return { store, state: store.getState, ipcCalls, timers, advance: ms => { now += ms } }
 }
 
 test('operation progress never moves backwards across overlapping Git and LFS phases', () => {
@@ -91,6 +91,52 @@ test('foreground failure preserves the error, resumes polling and notifies an un
   expect(state()).toMatchObject({ isRunning: false, feedback: { kind: 'error', details: error.message } })
 })
 
+// Batch steps are published together after a short wait.
+function runPublish(timers) {
+  const [[id, timer]] = [...timers].filter(([, { delay }]) => delay <= 100)
+  timers.delete(id)
+  timer.fn()
+}
+
+test('a large batch publishes a few times a second and loses no file result', () => {
+  const { store, state, timers, advance } = setup()
+  let publishes = 0
+  store.subscribe(() => { publishes++ })
+  state().start('Unlocking 3000 files')
+  for (let i = 0; i < 3000; i++) {
+    for (const status of ['running', i % 20 ? 'done' : 'error']) {
+      state().updateStep({ id: `unlock-batch-file-${i}`, label: 'Unlocking file', status, detail: `f${i}` })
+      advance(1)
+      if ([...timers.values()].some(timer => timer.delay <= 100) && i % 50 === 49) runPublish(timers)
+    }
+    state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 5 + i / 34, current: i + 1, total: 3000 })
+  }
+  expect(publishes).toBeLessThan(130)
+  state().updateStep({ id: 'unlock-batch', label: 'Files unlocked', status: 'done', progress: 100, current: 3000, total: 3000 })
+  const files = state().steps.filter(step => step.id.startsWith('unlock-batch-file-'))
+  expect(files).toHaveLength(3000)
+  expect(files.filter(step => step.status === 'error')).toHaveLength(150)
+  expect(files.some(step => step.status === 'running')).toBe(false)
+  expect(state().latestStep).toMatchObject({ id: 'unlock-batch', status: 'done', overallProgress: 100 })
+  expect([...timers.values()].every(timer => timer.delay > 100)).toBe(true)
+})
+
+test('steps waiting to be published survive finish and never leak into the next operation', () => {
+  const { state, timers } = setup()
+  state().start('Unlocking files')
+  state().updateStep({ id: 'unlock-batch-file-0', label: 'Unlocking file', status: 'running' })
+  state().updateStep({ id: 'unlock-batch-file-0', label: 'File unlocked', status: 'done' })
+  state().finish()
+  expect(state()).toMatchObject({ isRunning: false, latestStep: null })
+  expect(state().steps).toMatchObject([{ id: 'unlock-batch-file-0', status: 'done' }])
+  state().start('Unlocking files')
+  state().updateStep({ id: 'unlock-batch-file-0', label: 'Unlocking file', status: 'running' })
+  state().updateStep({ id: 'unlock-batch-file-1', label: 'Unlocking file', status: 'running' })
+  state().start('Push')
+  expect(state().steps).toEqual([])
+  expect(timers.size).toBe(0)
+})
+
 test('per-file batch steps keep the batch count and do not end an implicit batch early', () => {
   const { state, timers } = setup()
   state().start('Push')
@@ -103,6 +149,7 @@ test('per-file batch steps keep the batch count and do not end an implicit batch
   state().start('Unlocking 4 files')
   state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 26, current: 1, total: 4 })
   state().updateStep({ id: 'unlock-batch-file-1', label: 'Unlocking file', status: 'running', detail: 'b.uasset' })
+  runPublish(timers)
   expect(state().latestStep).toMatchObject({ id: 'unlock-batch', current: 1, total: 4, progress: 26, overallProgress: 26, detail: 'b.uasset' })
   expect(state().steps.map(step => step.id)).toContain('unlock-batch-file-1')
 
@@ -110,6 +157,7 @@ test('per-file batch steps keep the batch count and do not end an implicit batch
   timers.clear()
   state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 26, current: 1, total: 4 })
   state().updateStep({ id: 'unlock-batch-file-1', label: 'File unlocked', status: 'done' })
+  runPublish(timers)
   expect(timers.size).toBe(0)
   state().updateStep({ id: 'unlock-batch', label: 'Files unlocked', status: 'done', progress: 100, current: 4, total: 4 })
   expect(timers.size).toBe(1)

@@ -25,6 +25,7 @@ import {
   pushDisabledReason,
 } from '@/lib/syncButtonLogic'
 import { getTopBarSyncHandlers, getTopBarSyncSnapshot, onTopBarSyncChanged, hasBranchIntegrated, markBranchIntegrated } from '@/lib/topBarSyncBridge'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { ActionBtn, ActionTab } from '@/components/ui/ActionBtn'
 import { MyPRStatusPill } from './MyPRStatusPill'
@@ -97,11 +98,15 @@ function fileStatusLabel(f: FileStatus): { char: string; color: string } {
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
-  const { currentBranch, fileStatus, syncTick, bumpSyncTick } = useRepoStore()
+  const currentBranch = useRepoStore(s => s.currentBranch)
+  const fileStatus    = useRepoStore(s => s.fileStatus)
+  const syncTick      = useRepoStore(s => s.syncTick)
+  const bumpSyncTick  = useRepoStore(s => s.bumpSyncTick)
   const { accounts, currentAccountId } = useAuthStore()
   const isAdmin = useAuthStore(s => s.isAdmin(repoPath))
   const opRun = useOperationStore(s => s.run)
-  const { locks, unlockFile } = useLockStore()
+  const locks = useLockStore(s => s.locks)
+  const unlockFile = useLockStore(s => s.unlockFile)
   const openPRDialog = usePRStore(s => s.openDialog)
 
   const [sync,      setSync]      = useState<SyncStatus | null>(null)
@@ -749,6 +754,7 @@ function LocalChangesCard({ repoPath, files, staged, unstaged, onNavigate }: {
 }) {
   const graphMenu = useBlueprintFileMenu(repoPath)
   const total = staged + unstaged
+  const fileKey = useCallback((index: number) => `${files[index].staged ? 's' : 'u'}:${files[index].path}`, [files])
 
   return (
     <Card title="Local Changes" icon={<SyncIcon />} onAction={() => onNavigate('timeline')} actionLabel={total > 0 ? 'Review & commit' : 'Open Timeline'}>
@@ -765,11 +771,12 @@ function LocalChangesCard({ repoPath, files, staged, unstaged, onNavigate }: {
             <span style={{ fontSize: 11.5, color: '#344057' }}>Working directory clean</span>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, overflowY: 'auto', flex: 1, minHeight: 0 }}>
-            {files.map(f => {
+          <VirtualRows count={files.length} getKey={fileKey} size={20} gap={2} measure style={{ flex: 1, minHeight: 0 }}>
+            {index => {
+              const f = files[index]
               const { char, color } = fileStatusLabel(f)
               return (
-                <div key={f.path} tabIndex={0} onContextMenu={e => graphMenu.onContextMenu(e, f.path)} style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', minHeight: 20, flexShrink: 0 }}>
+                <div tabIndex={0} onContextMenu={e => graphMenu.onContextMenu(e, f.path)} style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', minHeight: 20, flexShrink: 0 }}>
                   <span style={{
                     fontFamily: 'var(--lg-font-mono)', fontSize: 9, fontWeight: 700,
                     color, background: `${color}18`, border: `1px solid ${color}33`,
@@ -781,8 +788,8 @@ function LocalChangesCard({ repoPath, files, staged, unstaged, onNavigate }: {
                   }} />
                 </div>
               )
-            })}
-          </div>
+            }}
+          </VirtualRows>
         )}
       </div>
     </Card>
@@ -806,11 +813,13 @@ function LocksCard({ locks, currentLogin, repoPath, unlockFile, isAdmin }: {
   const unlockFiles = useLockStore(s => s.unlockFiles)
   const dialog      = useDialogStore()
 
-  const myLocks   = locks.filter(l => isGitHubLockOwner(l, currentLogin))
-  const teamLocks = locks.filter(l => !isGitHubLockOwner(l, currentLogin))
+  const myLocks   = React.useMemo(() => locks.filter(l => isGitHubLockOwner(l, currentLogin)), [locks, currentLogin])
+  const teamLocks = React.useMemo(() => locks.filter(l => !isGitHubLockOwner(l, currentLogin)), [locks, currentLogin])
   const needle    = query.trim().toLowerCase()
-  const shown     = (tab === 'mine' ? myLocks : teamLocks)
-    .filter(l => !needle || l.path.toLowerCase().includes(needle) || l.owner.login.toLowerCase().includes(needle))
+  const shown     = React.useMemo(() => (tab === 'mine' ? myLocks : teamLocks)
+    .filter(l => !needle || l.path.toLowerCase().includes(needle) || l.owner.login.toLowerCase().includes(needle)),
+  [tab, myLocks, teamLocks, needle])
+  const lockKey   = useCallback((index: number) => shown[index].id, [shown])
 
   const doUnlockAll = async () => {
     if (unlockingAll || myLocks.length === 0) return
@@ -881,23 +890,26 @@ function LocksCard({ locks, currentLogin, repoPath, unlockFile, isAdmin }: {
         )}
       </div>
 
-      <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto', flex: 1, minHeight: 0 }}>
-        {shown.length === 0 ? (
+      {shown.length === 0 ? (
+        <div style={{ padding: '10px 14px', flex: 1, minHeight: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {!needle && <span style={{ color: '#2dbd6e', fontSize: 12 }}>✓</span>}
             <span style={{ fontSize: 11.5, color: '#344057' }}>
               {needle ? 'No locks match the filter' : tab === 'mine' ? 'No files locked by you' : 'No team locks'}
             </span>
           </div>
-        ) : (
-          shown.map(lock => {
+        </div>
+      ) : (
+        <VirtualRows key={tab} count={shown.length} getKey={lockKey} size={36} gap={6} paddingStart={10} paddingEnd={10} measure style={{ padding: '0 14px', flex: 1, minHeight: 0 }}>
+          {index => {
+            const lock = shown[index]
             const isOwn     = isGitHubLockOwner(lock, currentLogin)
             const color     = isOwn ? '#4a9eff' : '#7b8499'
             const isBusy    = unlocking === lock.path
             const canUnlock = isOwn || isAdmin
             const force     = !isOwn
             return (
-              <div key={lock.id} tabIndex={0} onContextMenu={e => graphMenu.onContextMenu(e, lock.path)} style={{ display: 'flex', alignItems: 'center', gap: 7, overflow: 'hidden', minHeight: 36, flexShrink: 0 }}>
+              <div tabIndex={0} onContextMenu={e => graphMenu.onContextMenu(e, lock.path)} style={{ display: 'flex', alignItems: 'center', gap: 7, overflow: 'hidden', minHeight: 36, flexShrink: 0 }}>
                 <div style={{
                   width: 16, height: 16, borderRadius: '50%', flexShrink: 0,
                   background: `${authorColor(lock.owner.name)}22`,
@@ -932,9 +944,9 @@ function LocksCard({ locks, currentLogin, repoPath, unlockFile, isAdmin }: {
                 )}
               </div>
             )
-          })
-        )}
-      </div>
+          }}
+        </VirtualRows>
+      )}
     </Card>
   )
 }

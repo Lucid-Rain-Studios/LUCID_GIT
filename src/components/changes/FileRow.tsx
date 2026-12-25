@@ -12,6 +12,7 @@ import { FilePathText } from '@/components/ui/FilePathText'
 import { AppRightSelectionItem, AppRightSelectionOptions, AppRightSelectionSeparator } from '@/components/ui/AppRightSelectionOptions'
 import { HunkStagingDialog } from './HunkStagingDialog'
 import { FileHistoryDialog } from '@/components/shared/FileHistoryDialog'
+import { useRowPin } from '@/components/ui/VirtualRows'
 
 interface FileRowProps {
   file: FileStatus
@@ -58,7 +59,9 @@ export function FileRow({
   const forecastConflicts = useForecastStore(s => s.conflicts)
   const openViewer = useAssetViewerStore(s => s.open)
   const fileConflicts = forecastConflicts.filter(c => c.filePath === file.path || c.filePath.endsWith('/' + file.path))
-  const { lockFile, unlockFile, watchFile } = useLockStore()
+  const lockFile = useLockStore(s => s.lockFile)
+  const unlockFile = useLockStore(s => s.unlockFile)
+  const watchFile = useLockStore(s => s.watchFile)
   const isAdmin = useAuthStore(s => s.isAdmin(repoPath))
   const dialog  = useDialogStore()
 
@@ -82,6 +85,8 @@ export function FileRow({
   const ctxRef = useRef<HTMLDivElement>(null)
   const [hunkMode, setHunkMode] = useState<'stage' | 'unstage' | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  // Scrolling must not close this row's menu or dialogs.
+  useRowPin(ctx !== null || hunkMode !== null || showHistory)
   // Hunk-level staging makes sense only for tracked text files with content
   // changes. Untracked, deleted, renamed, or binary changes have no hunks to
   // pick from.

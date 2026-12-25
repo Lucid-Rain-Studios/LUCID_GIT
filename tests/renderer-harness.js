@@ -9,7 +9,8 @@ function component(file, mocks = {}, globals = {}) {
   const slots = [], effects = [], refs = []
   let cursor = 0, refCursor = 0
   const React = globals.__react ?? {
-    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    // Virtual lists hand rows out through a function; expand every row so tests can find them.
+    createElement: (type, props, ...children) => type?.__everyRow ? type(props, children[0]) : ({ type, props: { ...props, children } }),
     Fragment: 'fragment',
     Suspense: 'suspense',
     lazy: () => 'LazyScenePreview',
@@ -40,10 +41,11 @@ function component(file, mocks = {}, globals = {}) {
       name === '@/stores/backgroundRepoTaskStore' ? { useBackgroundRepoTaskStore: store({repoPath:null}) } :
       name === '@/stores/mergeWindowStore' ? { useMergeWindowStore: store({task:null}) } :
       name === '@/stores/prReviewStore' ? { usePRReviewStore: store({ busy: false, request: null }) } :
+      name === '@/components/ui/VirtualRows' ? { VirtualRows, useRowPin() {} } :
       name === 'react-dom' ? { createPortal: node => node } :
       name === '@/lib/blueprintKlee' ? { preloadKlee() {}, loadKlee: async () => ({}) } :
       // Scan logging only observes; services under test run without it.
-      name === '../util/status-telemetry' ? { beginStatusScan: () => ({ started() {}, finish() {}, fail() {} }), noteWatcherFire() {}, flushStatusTelemetry() {} } :
+      name === '../util/status-telemetry' ? { beginStatusScan: () => ({ started() {}, finish() {}, fail() {} }), noteWatcherFire() {}, flushStatusTelemetry() {}, statusScanPause: () => 0 } :
       // Permission behavior has real Git/LFS coverage in unlock-permissions;
       // other isolated service fixtures focus on cache recovery and routing.
       name === '../util/unlock-permissions' ? { prepareUnlockPermissions: async () => ({ gitArgs: [], apply: async () => {} }) } :
@@ -71,6 +73,8 @@ function component(file, mocks = {}, globals = {}) {
     render(name, props) { cursor = 0; refCursor = 0; effects.length = 0; return module.exports[name](props) },
   }
 }
+const VirtualRows = Object.assign(({ count, getKey, size, measure, gap, paddingStart, paddingEnd, ...rest }, row) =>
+  ({ type: 'div', props: { ...rest, children: Array.from({ length: count }, (_, index) => ({ type: 'row', key: getKey(index), props: { children: [row(index)] } })) } }), { __everyRow: true })
 function find(tree, predicate) {
   if (!tree || typeof tree !== 'object') return null
   if (Array.isArray(tree)) { for (const child of tree) { const found = find(child, predicate); if (found) return found } }

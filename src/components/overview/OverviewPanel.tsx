@@ -598,7 +598,7 @@ function PRCardIcon() {
 // ── Main panel ────────────────────────────────────────────────────────────────
 
 export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanelProps) {
-  const { fileStatus } = useRepoStore()
+  const fileStatus = useRepoStore(s => s.fileStatus)
 
   const [sync,       setSync]       = useState<SyncStatus     | null>(null)
   const [lfs,        setLfs]        = useState<Pick<LFSStatus, 'untracked'> | null>(null)

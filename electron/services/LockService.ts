@@ -44,6 +44,13 @@ export interface BulkUnlockResult {
 
 // Large repositories can take over a minute to page through server locks.
 const LOCK_LIST_TIMEOUT_MS = 180_000
+const MAX_NAMED_BLOCKED = 20
+/** Every unlock is a Git LFS process that starts a dozen more, so spare small machines. */
+const UNLOCK_WORKERS = Math.min(8, Math.max(4, Math.floor(os.availableParallelism() / 2)))
+/** Lock-history rows written per SQLite transaction before yielding. */
+const HISTORY_BATCH = 512
+/** Longest rest a slow lock listing earns before the next scheduled poll. */
+const MAX_POLL_REST_MS = 300_000
 
 type ProgressCallback = (step: OperationStep) => void
 
@@ -134,7 +141,12 @@ class LockService {
     const locks = cached && cached.accountId === accountId && Date.now() - cached.at < 30_000 ? cached.locks : await this.listLocks(repoPath)
     const login = this.currentUserLogin()
     const blocked = locks.filter(lock => lfsPaths.has(lock.path) && !isGitHubLockOwner(lock, login))
-    if (blocked.length) throw new Error('Cannot stage files locked by another owner: ' + blocked.map(lock => lock.path + ' (' + lock.owner.name + ')').join(', '))
+    if (blocked.length) {
+      // A redirector fix-up can hit thousands of locks. Name enough to act on.
+      const named = blocked.slice(0, MAX_NAMED_BLOCKED).map(lock => lock.path + ' (' + lock.owner.name + ')').join(', ')
+      const rest = blocked.length - MAX_NAMED_BLOCKED
+      throw new Error('Cannot stage files locked by another owner: ' + named + (rest > 0 ? `, and ${rest.toLocaleString('en-US')} more` : ''))
+    }
   }
 
   async listLocks(repoPath: string): Promise<Lock[]> {
@@ -317,7 +329,7 @@ class LockService {
           }
         }
         // allSettled drains every process before touching shared state or cleanup.
-        const workers = await Promise.allSettled(Array.from({ length: Math.min(4, work.length) }, (_, i) => worker(i)))
+        const workers = await Promise.allSettled(Array.from({ length: Math.min(UNLOCK_WORKERS, work.length) }, (_, i) => worker(i)))
         const setupError = workers.find(worker => worker.status === 'rejected')
         if (setupError?.status === 'rejected') {
           for (const target of work.slice(next)) result.failed.push({ filePath: target.filePath, error: String(setupError.reason) })
@@ -479,6 +491,7 @@ class LockService {
   // ── Polling ─────────────────────────────────────────────────────────────────
 
   private pollTokens = new Map<string, object>()
+  private restUntil = new Map<string, number>()
 
   startPolling(repoPath: string, intervalMs = performanceService.get().lockPollSeconds * 1000): void {
     if (this.pollTimers.has(repoPath)) return
@@ -498,7 +511,17 @@ class LockService {
   // skips the tick instead of running git-lfs against nobody.
   private tick(repoPath: string): void {
     if (!performanceService.isActive()) return
-    void this.poll(repoPath).catch(() => {})
+    // A listing slower than the interval would otherwise run back to back.
+    if (Date.now() < (this.restUntil.get(repoPath) ?? 0)) return
+    // A tick that only waits behind other LFS work is skipped by poll() and
+    // must not be mistaken for an expensive listing.
+    if (this.isLfsBusy(repoPath)) return
+    const startedAt = Date.now()
+    void this.poll(repoPath).catch(() => {}).then(() => {
+      if (!this.pollTimers.has(repoPath)) return
+      const finishedAt = Date.now()
+      this.restUntil.set(repoPath, finishedAt + Math.min(finishedAt - startedAt, MAX_POLL_REST_MS))
+    })
   }
 
   /** Apply a changed Performance interval to repositories that are already polling. */
@@ -514,6 +537,7 @@ class LockService {
     this.pollTokens.delete(repoPath)
     this.pendingReleaseAlerts.delete(repoPath)
     this.prevLocks.delete(repoPath)
+    this.restUntil.delete(repoPath)
     const id = this.pollTimers.get(repoPath)
     if (id !== undefined) {
       clearInterval(id)
@@ -557,6 +581,9 @@ class LockService {
     // The scan and every lock share one queue slot, so a concurrent unlock
     // batch or poll can't interleave git-lfs processes with this one.
     let total = 0
+    const acquired: string[] = []
+    const token = await authService.getCurrentToken()
+    const remoteUrl = await gitService.getRemoteUrl(repoPath)
     const result = await this.withLfsLock(repoPath, async () => {
       const [lfsFiles, currentLocks] = await Promise.all([
         gitService.lfsTrackedFiles(repoPath),
@@ -573,7 +600,8 @@ class LockService {
           skipped++
         } else {
           try {
-            await this.lockFileUnguarded(repoPath, filePath)
+            await exec([...gitAuthArgs(token, remoteUrl), 'lfs', 'lock', filePath], repoPath)
+            acquired.push(filePath)
             locked++
           } catch {
             failed++
@@ -588,9 +616,32 @@ class LockService {
       }
       return { locked, skipped, failed }
     })
-    // One broadcast after the batch keeps the UI snappy and avoids per-file
-    // churn. Outside the queue slot: refresh takes one of its own.
-    await this.refresh(repoPath)
+    // One listing after the batch confirms every new lock. Listing after each
+    // file made a folder cost its size times every lock on the server.
+    // Outside the queue slot: refresh takes one of its own.
+    const listed = await this.refresh(repoPath).catch(() => null)
+    // The server accepted each lock already; a failed listing only means their
+    // IDs are unknown until the next refresh.
+    if (!listed) {
+      onProgress?.({ id: 'lock-folder', label: 'Folder locked, but the lock list could not be refreshed', status: 'error', progress: 100, current: total, total })
+      return result
+    }
+    const byPath = new Map(listed.map(lock => [lock.path, lock]))
+    const now = Date.now()
+    const events: LockEventRecord[] = []
+    for (const filePath of acquired) {
+      const lock = byPath.get(filePath.replace(/\\/g, '/'))
+      if (!lock) { result.locked--; result.failed++; continue }
+      this.lockTimestamps.set(`${repoPath}::${lock.id}`, now)
+      events.push({
+        repoPath, filePath: lock.path, eventType: 'locked', lockId: lock.id,
+        actorLogin: lock.owner.login, actorName: lock.owner.name, timestamp: now, durationMs: 0,
+      })
+    }
+    for (let start = 0; start < events.length; start += HISTORY_BATCH) {
+      if (start) await yieldToEventLoop()
+      heatmapService.recordLockEvents(events.slice(start, start + HISTORY_BATCH))
+    }
     onProgress?.({ id: 'lock-folder', label: 'Folder locked', status: 'done', progress: 100, current: total, total })
     return result
   }
@@ -738,10 +789,9 @@ class LockService {
     this.broadcastLocks(repoPath, current)
 
     // Publish the snapshot before yielding so a later poll sees the new baseline.
-    const historyBatchSize = 512
-    for (let start = 0; start < events.length; start += historyBatchSize) {
+    for (let start = 0; start < events.length; start += HISTORY_BATCH) {
       if (start) await yieldToEventLoop()
-      heatmapService.recordLockEvents(events.slice(start, start + historyBatchSize))
+      heatmapService.recordLockEvents(events.slice(start, start + HISTORY_BATCH))
     }
   }
 

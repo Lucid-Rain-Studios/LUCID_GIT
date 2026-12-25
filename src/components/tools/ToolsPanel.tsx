@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { ipc, BranchInfo, CommitEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
-import { useDialogStore } from '@/stores/dialogStore'
 import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { useRepoStore } from '@/stores/repoStore'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 import { IndexRecoveryTool } from './IndexRecoveryTool'
 
 interface ToolsPanelProps {
@@ -266,6 +266,7 @@ function RestoreTool({ repoPath, run }: { repoPath: string; run: (label: string,
   const [hash, setHash]             = useState('')
   const [selectedCommit, setSelectedCommit] = useState<CommitEntry | null>(null)
   const [commitFiles, setCommitFiles]       = useState<{ status: string; path: string }[]>([])
+  const commitFileKey = useCallback((index: number) => commitFiles[index].path, [commitFiles])
   const [loadingFiles, setLoadingFiles]     = useState(false)
   const [selectedFile, setSelectedFile]     = useState('')
   const [customPath, setCustomPath]         = useState('')
@@ -358,12 +359,13 @@ function RestoreTool({ repoPath, run }: { repoPath: string; run: (label: string,
               ) : commitFiles.length === 0 ? (
                 <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#4e5870' }}>No files found</div>
               ) : (
-                <div style={{ border: '1px solid #252d42', borderRadius: 6, overflow: 'hidden', maxHeight: 240, overflowY: 'auto' }}>
-                  {commitFiles.map(f => {
+                <VirtualRows count={commitFiles.length} getKey={commitFileKey} size={35} measure style={{ border: '1px solid #252d42', borderRadius: 6, overflowX: 'hidden', maxHeight: 240 }}>
+                  {index => {
+                    const f = commitFiles[index]
                     const sc    = S_COLOR[f.status] ?? '#8b94b0'
                     const isSelected = selectedFile === f.path && !customPath
                     return (
-                      <button key={f.path} onClick={() => { setSelectedFile(f.path); setCustomPath('') }}
+                      <button onClick={() => { setSelectedFile(f.path); setCustomPath('') }}
                         style={{
                           display: 'flex', alignItems: 'center', gap: 10, width: '100%',
                           padding: '8px 12px', background: isSelected ? '#242a3d' : 'transparent',
@@ -379,8 +381,8 @@ function RestoreTool({ repoPath, run }: { repoPath: string; run: (label: string,
                         {isSelected && <span style={{ color: '#2ec573', fontSize: 14 }}>✓</span>}
                       </button>
                     )
-                  })}
-                </div>
+                  }}
+                </VirtualRows>
               )}
             </Field>
 

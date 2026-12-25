@@ -19,9 +19,14 @@ const ROLE_OPTIONS: { value: RepoPermission | null; label: string; description: 
 const ROLE_LABELS: Record<string, string> = { admin: 'Admin', write: 'Collaborator', read: 'Read-only' }
 
 export function StatusBar() {
-  const { currentBranch, repoPath } = useRepoStore()
+  const currentBranch = useRepoStore(s => s.currentBranch)
+  const repoPath = useRepoStore(s => s.repoPath)
   const fetchBusy = !!useFetchActivity(repoPath)
-  const { isRunning, label, latestStep, startedAt, feedback } = useOperationStore()
+  const isRunning = useOperationStore(s => s.isRunning)
+  const label = useOperationStore(s => s.label)
+  const latestStep = useOperationStore(s => s.latestStep)
+  const startedAt = useOperationStore(s => s.startedAt)
+  const feedback = useOperationStore(s => s.feedback)
   const { repoPermissions, permissionFetching, fetchRepoPermission, viewAsRole, setViewAsRole } = useAuthStore()
   const [roleMenuOpen, setRoleMenuOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)

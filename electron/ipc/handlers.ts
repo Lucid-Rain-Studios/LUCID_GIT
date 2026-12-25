@@ -335,10 +335,10 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
    * `git-lfs.exe` filter process open with it, so abandoned reads used to
    * accumulate idle Git/Git LFS processes for the life of the session.
    */
-  const handleRead = <TArgs extends unknown[]>(channel: string, fn: IpcHandler<TArgs>): void => {
+  const handleRead = <TArgs extends unknown[]>(channel: string, fn: IpcHandler<TArgs>, ownDeadline = false): void => {
     handle(channel, async (event, ...args) => {
-      const run = () => withGitTimeout(
-        () => Promise.resolve(fn(event, ...(args as TArgs))), READ_TIMEOUT_MS, channel)
+      const work = () => Promise.resolve(fn(event, ...(args as TArgs)))
+      const run = () => ownDeadline ? work() : withGitTimeout(work, READ_TIMEOUT_MS, channel)
       const repoPath = repoArgOf(args)
       // Reads run a few at a time per repository and yield to a waiting write.
       // The deadline still belongs to the work, not to the queue, so it is
@@ -433,7 +433,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     const result = await gitService.status(repoPath)
     covered?.()
     return result
-  })
+    // Status calls queue behind one another, so each scan arms its own deadline.
+  }, true)
 
   handle(CHANNELS.GIT_INDEX_DIAGNOSE, (_event, repoPath: string) => indexRecoveryService.diagnose(repoPath))
   handle(CHANNELS.GIT_INDEX_REPAIR, (_event, repoPath: string, token: string) => indexRecoveryService.repair(repoPath, token))

@@ -30,6 +30,8 @@ export class StallProfiler {
   start() {
     try {
       // Some packaged runtimes omit the inspector. Keep lag detection usable.
+      // A static import would stop those builds from starting at all.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const session: Session = new (require('node:inspector').Session)()
       session.connect()
       this.session = session

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useCallback, useEffect } from 'react'
 import { ipc } from '@/ipc'
 import { usePRUnlockStore } from '@/stores/prUnlockStore'
 import { useMergedFileUnlock } from '@/lib/useMergedFileUnlock'
@@ -6,6 +6,7 @@ import { BatchUnlockProgress } from '@/components/locks/BatchUnlockProgress'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 
 // Dialog that pops up automatically when a tracked PR is detected as merged.
 // It offers to unlock the files that were merged in and that the user is NOT
@@ -25,6 +26,8 @@ export function PRUnlockDialog() {
   }, [dialogOpen, closeDialog])
 
   const overlayDismiss = useDialogOverlayDismiss(closeDialog)
+  const availableKey = useCallback((index: number) => target?.availableToUnlock[index] ?? index, [target])
+  const editingKey = useCallback((index: number) => target?.containsLocalChanges[index] ?? index, [target])
 
   if (!dialogOpen || !target || !repoPath) return null
 
@@ -122,12 +125,13 @@ export function PRUnlockDialog() {
           {availableToUnlock.length === 0 ? (
             <EmptyRow text="No merged files are currently locked by you." />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 14, maxHeight: 320, overflowY: 'auto', paddingRight: 2 }}>
-              {availableToUnlock.map(p => {
+            <VirtualRows count={availableToUnlock.length} getKey={availableKey} size={38} gap={4} measure style={{ marginBottom: 14, maxHeight: 320, paddingRight: 2 }}>
+              {index => {
+                const p = availableToUnlock[index]
                 const done = isDone(p)
                 const busy = unlocking.has(p)
                 return (
-                  <div key={p} style={{
+                  <div style={{
                     display: 'flex', alignItems: 'center', gap: 8,
                     border: '1px solid #1b2433', borderRadius: 6, padding: '7px 9px',
                     background: done ? 'rgba(45,189,110,0.05)' : '#0f141d',
@@ -151,8 +155,8 @@ export function PRUnlockDialog() {
                     )}
                   </div>
                 )
-              })}
-            </div>
+              }}
+            </VirtualRows>
           )}
 
           {/* Still editing — kept locked */}
@@ -164,14 +168,14 @@ export function PRUnlockDialog() {
               <div style={{ fontSize: 11, color: '#5a6880', lineHeight: 1.5, marginBottom: 6 }}>
                 These files have uncommitted changes, so they stay locked while you keep working on them.
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 14, maxHeight: 140, overflowY: 'auto', paddingRight: 2 }}>
-                {containsLocalChanges.map(p => (
-                  <FilePathText key={p} path={p} style={{
-                    fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#6a7488',
+              <VirtualRows count={containsLocalChanges.length} getKey={editingKey} size={17} gap={3} measure style={{ marginBottom: 14, maxHeight: 140, paddingRight: 2 }}>
+                {index => (
+                  <FilePathText path={containsLocalChanges[index]} style={{
+                    display: 'block', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#6a7488',
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   }} />
-                ))}
-              </div>
+                )}
+              </VirtualRows>
             </>
           )}
 

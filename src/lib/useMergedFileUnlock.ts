@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLockStore } from '@/stores/lockStore'
 import { useOperationStore } from '@/stores/operationStore'
 
@@ -6,7 +6,9 @@ const normalize = (file: string) => file.replace(/\\/g, '/')
 
 /** Unlock state shared by the merged-PR dialog and its notification card. */
 export function useMergedFileUnlock(repoPath: string | null, targetKey: string | number | null) {
-  const { unlockFile, unlockFiles, locks } = useLockStore()
+  const locks = useLockStore(s => s.locks)
+  const unlockFile = useLockStore(s => s.unlockFile)
+  const unlockFiles = useLockStore(s => s.unlockFiles)
   const [unlocking, setUnlocking] = useState<Set<string>>(new Set())
   const [unlocked, setUnlocked] = useState<Set<string>>(new Set())
   const [batching, setBatching] = useState(false)
@@ -18,7 +20,7 @@ export function useMergedFileUnlock(repoPath: string | null, targetKey: string |
   // Closing the dialog does not stop a batch, so only a repository change clears it.
   useEffect(() => { setUnlocking(new Set()); setBatching(false) }, [repoPath])
 
-  const lockIds = new Map(locks.map(lock => [normalize(lock.path), lock.id]))
+  const lockIds = useMemo(() => new Map(locks.map(lock => [normalize(lock.path), lock.id])), [locks])
   // The store drops locks before the server confirms, so a file that is still
   // being unlocked must not count as done just because its lock left the list.
   const isDone = (file: string) => !unlocking.has(file) && (unlocked.has(file) || !lockIds.has(normalize(file)))

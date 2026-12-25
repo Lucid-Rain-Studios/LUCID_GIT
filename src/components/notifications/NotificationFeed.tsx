@@ -4,6 +4,7 @@ import { useMergedFileUnlock } from '@/lib/useMergedFileUnlock'
 import { BatchUnlockProgress } from '@/components/locks/BatchUnlockProgress'
 import { ipc, AppNotification } from '@/ipc'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 
 interface NotificationFeedProps {
   onClose: () => void
@@ -272,15 +273,16 @@ function PRMergedItem({
             </div>
             {batching && <div className="px-2.5 pt-2"><BatchUnlockProgress /></div>}
             {failure && !batching && <div role="alert" className="px-2.5 py-1.5 text-[10px] text-lg-error break-words">{failure}</div>}
-            {lockedFiles.map(filePath => {
+            <VirtualRows count={lockedFiles.length} getKey={index => lockedFiles[index]} size={29} measure style={{ maxHeight: 320 }}>
+            {index => {
+              const filePath = lockedFiles[index]
               const isUnlockedHere = unlocked.has(filePath)
               const isUnlocking    = unlocking.has(filePath)
               const isOpen          = !isDone(filePath)
               const alreadyUnlocked = !isOpen && !isUnlockedHere
               return (
                 <div
-                  key={filePath}
-                  className="flex items-center gap-2 px-2.5 py-1.5 border-b border-lg-border/40 last:border-b-0"
+                  className={`flex items-center gap-2 px-2.5 py-1.5 border-b border-lg-border/40 ${index === lockedFiles.length - 1 ? 'border-b-0' : ''}`}
                 >
                   <span className="text-[10px] shrink-0">
                     {isOpen ? '🔒' : '🔓'}
@@ -309,7 +311,8 @@ function PRMergedItem({
                   ) : null}
                 </div>
               )
-            })}
+            }}
+            </VirtualRows>
           </div>
         </div>
       )}

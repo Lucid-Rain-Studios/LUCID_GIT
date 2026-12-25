@@ -119,7 +119,11 @@ function loadVisibility(): Record<string, string[]> {
 }
 
 export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthChange, repoPath, onOpenTerminal, onOpenRepo, onOpenExplorer }: SidebarProps) {
-  const { fileStatus, currentBranch, syncTick, prTick, unrealProject } = useRepoStore()
+  const fileStatus = useRepoStore(s => s.fileStatus)
+  const currentBranch = useRepoStore(s => s.currentBranch)
+  const syncTick = useRepoStore(s => s.syncTick)
+  const prTick = useRepoStore(s => s.prTick)
+  const unrealProject = useRepoStore(s => s.unrealProject)
   const { accounts, currentAccountId } = useAuthStore()
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null
   const lockedFileCount = useLockStore(s =>

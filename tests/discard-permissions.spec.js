@@ -248,7 +248,7 @@ test('a missing local LFS object is downloaded normally before scoped permission
   } finally { await new Promise(resolve => server.close(resolve)) }
 })
 
-test('large selections keep path batching, with one attribute query and ownership snapshot for all chunks', async () => {
+test('large selections use one restore per pass however long their paths, with one attribute query and ownership snapshot for all chunks', async () => {
   const f = await fixture(), selected = Array.from({ length: 100 }, (_, i) => `${String(i).padStart(3, '0')}-${'long-name-'.repeat(9)}.uasset`)
   const original = Buffer.from('a small real LFS asset\n')
   for (const file of selected) setBytes(f.repo, file, original)
@@ -256,7 +256,10 @@ test('large selections keep path batching, with one attribute query and ownershi
   for (const file of selected) setBytes(f.repo, file, 'dirty')
   const trace = await traceRun(f.repo, () => gitService.discard(f.repo, selected, false))
   const commands = trace.filter(event => event.event === 'start').map(event => event.argv)
-  expect(commands.filter(args => args.includes('restore') && args.includes('--staged')).length).toBeGreaterThan(1)
+  const restores = commands.filter(args => args.includes('restore'))
+  expect(restores.map(args => args.includes('--staged'))).toEqual([true, false])
+  // Windows caps a command line, so these paths must not be arguments.
+  expect(restores.every(args => args.join(' ').length < 1000)).toBe(true)
   expect(commands.filter(args => args.includes('check-attr'))).toHaveLength(1)
   expect(commands.filter(args => args.includes('locks') && args.includes('--local'))).toHaveLength(1)
   for (const file of selected) {

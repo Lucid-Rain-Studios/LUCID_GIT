@@ -19,7 +19,9 @@ interface UnrealPanelProps {
 }
 
 export function UnrealPanel({ repoPath }: UnrealPanelProps) {
-  const { fileStatus, unrealProject, unrealDetecting } = useRepoStore()
+  const fileStatus = useRepoStore(s => s.fileStatus)
+  const unrealProject = useRepoStore(s => s.unrealProject)
+  const unrealDetecting = useRepoStore(s => s.unrealDetecting)
   const project = unrealDetecting && !unrealProject ? 'loading' : unrealProject
   const { accounts, currentAccountId } = useAuthStore()
   const currentAccount = accounts.find(a => a.userId === currentAccountId) ?? null

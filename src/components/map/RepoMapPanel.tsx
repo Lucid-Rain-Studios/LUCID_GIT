@@ -4,6 +4,7 @@ import { ipc, Lock, CommitFileChange, PresenceFile } from '@/ipc'
 import { useRepoStore } from '@/stores/repoStore'
 import { useAuthStore } from '@/stores/authStore'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { OFFSCREEN_ROW } from '@/lib/offscreen'
 
 interface RepoMapPanelProps {
   repoPath: string
@@ -578,7 +579,7 @@ function SidePanel({
             Active Locks · {locks.length}
           </div>
           {locks.map(l => (
-            <div key={l.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 14px', borderBottom: '1px solid #1a1f30' }}>
+            <div key={l.id} style={{ ...OFFSCREEN_ROW, display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 14px', borderBottom: '1px solid #1a1f30' }}>
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" style={{ marginTop: 2, flexShrink: 0 }}>
                 <rect x="2" y="5.5" width="8" height="5" rx="1.5" stroke="#f5a832" strokeWidth="1.1" />
                 <path d="M3.5 5.5V4a2.5 2.5 0 0 1 5 0v1.5" stroke="#f5a832" strokeWidth="1.1" strokeLinecap="round" />
@@ -611,7 +612,7 @@ const SCORE_LOCKED   = 4
 const SCORE_PRESENCE = 2
 
 export function RepoMapPanel({ repoPath }: RepoMapPanelProps) {
-  const { fileStatus } = useRepoStore()
+  const fileStatus = useRepoStore(s => s.fileStatus)
   const { accounts, currentAccountId } = useAuthStore()
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null
 

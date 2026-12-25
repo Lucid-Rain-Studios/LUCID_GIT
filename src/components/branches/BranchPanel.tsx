@@ -74,7 +74,13 @@ function SectionHeader({ label, count }: { label: string; count: number }) {
 }
 
 export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
-  const { repoPath, branches, currentBranch, checkout, loadBranches, fileStatus, bumpSyncTick } = useRepoStore()
+  const repoPath = useRepoStore(s => s.repoPath)
+  const branches = useRepoStore(s => s.branches)
+  const currentBranch = useRepoStore(s => s.currentBranch)
+  const checkout = useRepoStore(s => s.checkout)
+  const loadBranches = useRepoStore(s => s.loadBranches)
+  const fileStatus = useRepoStore(s => s.fileStatus)
+  const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
   const opRun  = useOperationStore(s => s.run)
   const dialog = useDialogStore()
 

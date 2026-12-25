@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ipc, BranchDiffSummary, ConflictPreviewFile, FileStatus } from '@/ipc'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import type { MergeWindowProgress } from '../../../electron/mergeWindowTypes'
 import { cn } from '@/lib/utils'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
+import { OFFSCREEN_CARD } from '@/lib/offscreen'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 
@@ -96,6 +98,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
   const [loading, setLoading]   = useState(true)
   const [conflicts, setConflicts] = useState<ConflictPreviewFile[]>([])
   const [diffSummary, setDiffSummary] = useState<BranchDiffSummary | null>(null)
+  const summaryKey = useCallback((index: number) => diffSummary?.files[index].path ?? index, [diffSummary])
   const [error, setError]       = useState<string | null>(null)
   const [merging, setMerging]   = useState(false)
   const busy = useRef(false)
@@ -410,16 +413,19 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
                   No changes to merge. Current branch already contains all commits from {displayMergeBranch}.
                 </div>
               ) : (
-                <div className={standalone ? 'max-h-[40vh] overflow-y-auto' : 'max-h-44 overflow-y-auto'}>
-                  {diffSummary.files.map(file => (
-                    <div key={file.path} className="px-4 py-1.5 border-b border-lg-border/40 flex items-center gap-3 text-[10px] font-mono">
+                <VirtualRows count={diffSummary.files.length} getKey={summaryKey} size={28} measure className={standalone ? 'max-h-[40vh]' : 'max-h-44'}>
+                  {index => {
+                    const file = diffSummary.files[index]
+                    return (
+                    <div className="px-4 py-1.5 border-b border-lg-border/40 flex items-center gap-3 text-[10px] font-mono">
                       <span className="w-4 shrink-0 text-lg-text-secondary">{file.status}</span>
                       <FilePathText path={file.path} className="flex-1 text-lg-text-primary truncate" />
                       <span className="shrink-0 text-lg-success">+{file.additions}</span>
                       <span className="shrink-0 text-lg-error">-{file.deletions}</span>
                     </div>
-                  ))}
-                </div>
+                    )
+                  }}
+                </VirtualRows>
               )}
             </div>
           )}
@@ -437,7 +443,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
                 </span>
               </div>
               {conflicts.map(file => (
-                <div key={file.path} className="px-4 py-3 border-b border-lg-border/50">
+                <div key={file.path} className="px-4 py-3 border-b border-lg-border/50" style={OFFSCREEN_CARD}>
                     {/* File name row */}
                     <div className="flex items-center gap-2 mb-2">
                       <span className="text-sm">{TYPE_ICON[file.type]}</span>

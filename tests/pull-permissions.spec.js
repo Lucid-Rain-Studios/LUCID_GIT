@@ -162,8 +162,8 @@ test('a quiet pull shows the last reported phase and elapsed time without predic
   const operation = { isRunning: true, label: 'Pulling…', startedAt: now - 54000, latestStepAt: now - 30000,
     latestStep: { id: 'receive', label: 'Receiving remote objects', progress: 12 } }
   const view = component('src/components/layout/StatusBar.tsx', {
-    '@/stores/repoStore': { useRepoStore: () => ({}) },
-    '@/stores/operationStore': { useOperationStore: () => operation },
+    '@/stores/repoStore': { useRepoStore: fn => fn({}) },
+    '@/stores/operationStore': { useOperationStore: fn => fn(operation) },
     '@/stores/authStore': { useAuthStore: () => ({ repoPermissions: {}, permissionFetching: {} }) },
     '@/lib/fetchActivity': { useFetchActivity: () => undefined },
   }, { __APP_VERSION__: 'test' })

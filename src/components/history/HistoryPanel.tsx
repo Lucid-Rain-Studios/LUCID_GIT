@@ -11,6 +11,7 @@ import { computeGraph, GraphNode, LANE_W, ROW_H, DOT_R, GRAPH_PAD, LineSegment }
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
 import { AppTooltip } from '@/components/ui/AppTooltip'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 import { AppRightSelectionItem, AppRightSelectionOptions, AppRightSelectionSeparator } from '@/components/ui/AppRightSelectionOptions'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
@@ -433,6 +434,7 @@ export function CommitDetail({ commit, files, filesLoading, repoPath, remoteUrl 
   const [ctxMenu, setCtxMenu] = useState<{ file: CommitFileChange; x: number; y: number } | null>(null)
   const [blameTarget, setBlameTarget] = useState<CommitFileChange | null>(null)
   const ctxRef = useRef<HTMLDivElement>(null)
+  const commitFileKey = useCallback((index: number) => files[index].path, [files])
 
   useEffect(() => {
     if (!ctxMenu) return
@@ -501,23 +503,15 @@ export function CommitDetail({ commit, files, filesLoading, repoPath, remoteUrl 
       </div>
 
       {/* File list */}
-      <div style={{ flex: 1, overflowY: 'auto' }}>
-        {filesLoading ? (
-          <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#4e5870', padding: '12px 16px' }}>
-            Loading…
-          </p>
-        ) : files.length === 0 ? (
-          <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#4e5870', padding: '12px 16px' }}>
-            No file changes
-          </p>
-        ) : (
-          files.map((f, i) => {
+      {!filesLoading && files.length > 0 ? (
+        <VirtualRows key={commit.hash} count={files.length} getKey={commitFileKey} size={36} style={{ flex: 1, minHeight: 0 }}>
+          {index => {
+            const f = files[index]
             const label = f.oldPath ? `${f.oldPath} → ${f.path}` : f.path
             const sc = FILE_STATUS_COLOR[f.status] ?? '#8b94b0'
             const sb = FILE_STATUS_BG[f.status]  ?? 'transparent'
             return (
               <div
-                key={i}
                 onContextMenu={e => { e.preventDefault(); setCtxMenu({ file: f, x: e.clientX, y: e.clientY }) }}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 10,
@@ -540,9 +534,21 @@ export function CommitDetail({ commit, files, filesLoading, repoPath, remoteUrl 
                 }} />
               </div>
             )
-          })
+          }}
+        </VirtualRows>
+      ) : (
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        {filesLoading ? (
+          <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#4e5870', padding: '12px 16px' }}>
+            Loading…
+          </p>
+        ) : (
+          <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#4e5870', padding: '12px 16px' }}>
+            No file changes
+          </p>
         )}
       </div>
+      )}
 
       {/* File context menu */}
       {ctxMenu && (
@@ -934,7 +940,10 @@ const MORE_INCREMENT = 150
 export function HistoryPanel({ repoPath }: HistoryPanelProps) {
   const opRun        = useOperationStore(s => s.run)
   const dialog       = useDialogStore()
-  const { historyTick, bumpSyncTick, fileStatus, currentBranch } = useRepoStore()
+  const historyTick   = useRepoStore(s => s.historyTick)
+  const bumpSyncTick  = useRepoStore(s => s.bumpSyncTick)
+  const fileStatus    = useRepoStore(s => s.fileStatus)
+  const currentBranch = useRepoStore(s => s.currentBranch)
 
   const [activeTab,    setActiveTab]    = useState<'commits' | 'stashes'>('commits')
   const [nodes,        setNodes]        = useState<GraphNode[]>([])

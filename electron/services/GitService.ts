@@ -23,6 +23,12 @@ import { FileStatus, BranchInfo, CommitEntry, ChangelogEntry, ChangelogQuery, Di
 // indexes are repaired directly before this delay is considered.
 const STALE_PACK_RETRY_DELAY_MS = 2000
 const STALE_INDEX_LOCK_S = 5
+/** Below this, `git reset` with pathspecs is quick and also accepts directories. */
+const EXACT_UNSTAGE_MIN_PATHS = 100
+/** One full `git status` on a very large repository with a cold index can take minutes. */
+const STATUS_TIMEOUT_MS = 300_000
+/** Above this, one whole status is quicker than a status for every hundred paths. */
+const WHOLE_STATUS_MIN_PATHS = 2000
 
 // Every Git LFS pointer opens with this line, and the spec caps the whole file
 // at 1 KB. Together they identify a pointer left on disk by a failed smudge
@@ -105,17 +111,17 @@ function parseStatus(raw: string): FileStatus[] {
 // Windows' CreateProcess caps the full command line at ~32 767 chars. Long UE
 // asset paths plus a large changeset overflow that limit and surface as
 // `spawn ENAMETOOLONG`. Run `fn` over `paths` split into safely-sized chunks.
+const COMMAND_LINE_PATH_BUDGET = 7000
 async function runInPathChunks(
   paths: string[],
   fn: (chunk: string[]) => Promise<unknown>,
   onChunkDone?: (processed: number, total: number) => void,
 ): Promise<void> {
-  const BUDGET = 7000
   let chunk: string[] = []
   let chunkLen = 0
   let processed = 0
   for (const p of paths) {
-    if (chunkLen + p.length + 1 > BUDGET && chunk.length > 0) {
+    if (chunkLen + p.length + 1 > COMMAND_LINE_PATH_BUDGET && chunk.length > 0) {
       await fn(chunk)
       processed += chunk.length
       onChunkDone?.(processed, paths.length)
@@ -129,6 +135,32 @@ async function runInPathChunks(
     await fn(chunk)
     processed += chunk.length
     onChunkDone?.(processed, paths.length)
+  }
+}
+
+/** Bounds the pathspec matching Git does for each batch against the whole index. */
+const RESTORE_BATCH_PATHS = 1000
+
+/**
+ * `git restore` over any number of paths. Each command rereads the index, starts
+ * Git LFS again and runs the post-checkout hook, about a second in a large
+ * repository, so selections too long for one command line are passed on stdin
+ * in much larger batches than runInPathChunks can use.
+ */
+async function restoreInBatches(
+  paths: string[],
+  run: (pathArgs: string[], stdin?: string) => Promise<unknown>,
+  onBatchDone?: (processed: number) => void,
+): Promise<void> {
+  if (paths.reduce((length, p) => length + p.length + 1, 0) <= COMMAND_LINE_PATH_BUDGET) {
+    if (paths.length > 0) await run(['--', ...paths])
+    onBatchDone?.(paths.length)
+    return
+  }
+  for (let start = 0; start < paths.length; start += RESTORE_BATCH_PATHS) {
+    const batch = paths.slice(start, start + RESTORE_BATCH_PATHS)
+    await run(['--pathspec-from-file=-', '--pathspec-file-nul'], batch.join('\0') + '\0')
+    onBatchDone?.(start + batch.length)
   }
 }
 
@@ -474,7 +506,12 @@ class GitService {
         try {
           if (previous) await previous
           scan.started()
-          return await execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath)
+          // Armed here so the deadline measures this scan, not the scans it
+          // queued behind. Killing a slow scan throws away the index refresh
+          // that would have made the next one fast, so the limit is generous;
+          // a waiting write still pre-empts the scan after ten seconds.
+          return await withGitTimeout(() => execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath),
+            STATUS_TIMEOUT_MS, 'git:status')
         } finally {
           release()
           if (this.statusTails.get(key) === tail) this.statusTails.delete(key)
@@ -497,14 +534,23 @@ class GitService {
     if (!paths.length) return []
     return withRepoSlot(repoPath, 'read', async () => {
       const files = new Map<string, FileStatus>()
-      await runInPathChunks([...new Set(paths)], async chunk => {
+      const read = async (chunk: string[]) => {
         const { exitCode, stdout, stderr } = await execSafe([
-          '--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...chunk,
+          '--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...(chunk.length ? ['--', ...chunk] : ['--no-renames']),
         ], repoPath)
         if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode})`)
         for (const file of parseStatus(stdout)) files.set(file.path, file)
+      }
+      const wanted = new Set(paths.map(p => p.replace(/\\/g, '/').replace(/\/+$/, '')))
+      if (wanted.size <= WHOLE_STATUS_MIN_PATHS) {
+        await runInPathChunks([...new Set(paths)], read)
+        return [...files.values()]
+      }
+      await read([])
+      return [...files.values()].filter(file => {
+        for (let p = file.path.replace(/\/$/, ''); p; p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) if (wanted.has(p)) return true
+        return false
       })
-      return [...files.values()]
     })
   }
 
@@ -762,6 +808,10 @@ class GitService {
     if (paths.length === 0) return
     const total = paths.length
     onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'running', current: 0, total })
+    if (total > EXACT_UNSTAGE_MIN_PATHS && await this.unstageExact(repoPath, paths)) {
+      onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'done', current: total, total })
+      return
+    }
     // `git reset` silently skips pathspecs that no longer match anything and,
     // unlike `restore --staged`, works before the first commit (unborn HEAD).
     // :(literal) disables glob magic so paths with [ ] * ? are taken verbatim,
@@ -772,6 +822,32 @@ class GitService {
       `${paths.map(p => `:(literal)${p}`).join('\0')}\0`,
     )
     onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'done', current: total, total })
+  }
+
+  /**
+   * `git reset` compares every tracked file with every pathspec: 10,000 paths
+   * in a 10,000-file repository took 88 seconds. Read HEAD once and write the
+   * same entries in one index update, which has no pathspecs to match.
+   * Returns false, having changed nothing, when HEAD is unborn or unreadable:
+   * `git reset` must tell those apart.
+   */
+  private async unstageExact(repoPath: string, paths: string[]): Promise<boolean> {
+    const wanted = new Set(paths.map(p => p.replace(/\\/g, '/')))
+    const lines: string[] = []
+    const head = await execSafe(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], repoPath)
+    if (head.exitCode !== 0) return false
+    const commit = head.stdout.trim()
+    const { stdout } = await exec(['ls-tree', '-r', '-z', '--full-tree', commit], repoPath)
+    for (const entry of stdout.split('\0')) {
+      const tab = entry.indexOf('\t')
+      if (tab < 0 || !wanted.delete(entry.slice(tab + 1))) continue
+      const [mode, , hash] = entry.slice(0, tab).split(' ')
+      lines.push(`${mode} ${hash}\t${entry.slice(tab + 1)}`)
+    }
+    // Not in HEAD: the file was added, so unstaging removes its index entry.
+    const removals = [...wanted].map(p => `0 ${'0'.repeat(commit.length)}\t${p}`)
+    await execWithStdin(['update-index', '-z', '--index-info'], repoPath, [...removals, ...lines].join('\0') + '\0')
+    return true
   }
 
   /** Create a commit with the given message. Pass noVerify=true to skip hooks. */
@@ -2281,13 +2357,14 @@ class GitService {
       // Share one retry across both passes and all chunks. Retry only the
       // failed command, preserving authentication, batching and progress.
       let lockRetried = false
-      const restore = async (args: string[]) => {
-        try { return await exec(args, repoPath) }
+      const restore = async (args: string[], stdin?: string) => {
+        const run = () => stdin === undefined ? exec(args, repoPath) : execWithStdin(args, repoPath, stdin)
+        try { return await run() }
         catch (error) {
           if (lockRetried || !this.isStaleIndexLockError(error)) throw error
           lockRetried = true
           if (!await this.clearStaleIndexLock(repoPath)) throw error
-          return exec(args, repoPath)
+          return run()
         }
       }
       // Unstage first (no-op if not staged), then restore working tree.
@@ -2295,9 +2372,9 @@ class GitService {
       // Even index-only restore invokes post-checkout. Git LFS's hook scans
       // the entire working tree for read-only flags, despite no working file
       // changing here. Custom hooks still execute on both passes.
-      await runInPathChunks(paths, c => restore([...auth, '--literal-pathspecs', '-c', 'lfs.setlockablereadonly=false', 'restore', '--staged', '--', ...c]), (p) => report(Math.floor(p / 2)))
-      const restoreWorkingFiles = (config: string[] = []) => runInPathChunks(paths,
-        c => restore([...auth, '--literal-pathspecs', ...config, 'restore', '--', ...c]),
+      await restoreInBatches(paths, (pathArgs, stdin) => restore([...auth, '--literal-pathspecs', '-c', 'lfs.setlockablereadonly=false', 'restore', '--staged', ...pathArgs], stdin), p => report(Math.floor(p / 2)))
+      const restoreWorkingFiles = (config: string[] = []) => restoreInBatches(paths,
+        (pathArgs, stdin) => restore([...auth, '--literal-pathspecs', ...config, 'restore', ...pathArgs], stdin),
         p => report(Math.floor(total / 2) + Math.floor(p / 2)))
       if (await this.canScopeDiscardPermissions(repoPath, paths)) {
         await lockService.withCachedLockPaths(repoPath, async readLockedPaths => {
@@ -2678,7 +2755,8 @@ ${lastError}` : '')
         const saved = (await exec(['rev-parse', '--verify', 'refs/stash'], repoPath)).stdout.trim()
         if (saved === previous) throw error
         phase?.('Restoring saved paths')
-        const tracked = paths.filter(p => !untracked.includes(p))
+        const isUntracked = new Set(untracked)
+        const tracked = paths.filter(p => !isUntracked.has(p))
         if (tracked.length) {
           const scoped = await canScopeCheckout(repoPath).catch(() => false) && await this.canScopeDiscardPermissions(repoPath, tracked)
           const auth = await this.authenticatedArgs(repoPath, [])

@@ -4,6 +4,7 @@ import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { cn } from '@/lib/utils'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { OFFSCREEN_CARD } from '@/lib/offscreen'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 
@@ -138,7 +139,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged }: MergePre
                 </span>
               </div>
               {conflicts.map(file => (
-                <div key={file.path} className="px-4 py-3 border-b border-lg-border/50">
+                <div key={file.path} className="px-4 py-3 border-b border-lg-border/50" style={OFFSCREEN_CARD}>
                     {/* File name row */}
                     <div className="flex items-center gap-2 mb-2">
                       <span className="text-sm">{TYPE_ICON[file.type]}</span>

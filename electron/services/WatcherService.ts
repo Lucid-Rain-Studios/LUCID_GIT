@@ -4,13 +4,18 @@ import chokidar from 'chokidar'
 import { exec } from '../util/dugite-exec'
 import { logService } from './LogService'
 import { performanceService } from './PerformanceService'
-import { noteWatcherFire } from '../util/status-telemetry'
+import { noteWatcherFire, statusScanPause } from '../util/status-telemetry'
 
 const TRANSIENT_WATCH_ERRORS = /^(EPERM|ENOENT|EBUSY|EACCES)\b/
 const IGNORED_SEGMENTS = /(?:^|\/)(?:node_modules|\.vs|Binaries|Intermediate|DerivedDataCache|Saved)(?:\/|$)/
 // Dropping a stash changes refs/stash only. Save/apply/pop still notify through
 // index and working-file changes; the stash panels reload their own lists.
 const metadataRelevant = (file: string) => /^(HEAD|index|MERGE_HEAD|ORIG_HEAD|CHERRY_PICK_HEAD|REBASE_HEAD|packed-refs|config)$/.test(file) || (file.startsWith('refs/') && file !== 'refs/stash' && !file.endsWith('.lock'))
+
+/** Continuous saves restart the debounce; past this the batch is delivered anyway. */
+const MAX_BURST_MS = 10_000
+/** A native watch that stopped is reopened after 1s, doubling up to this. */
+const MAX_RESTART_DELAY_MS = 30_000
 
 export type WatchChange = 'remote' | 'content' | 'full' | 'both'
 interface Session {
@@ -125,6 +130,14 @@ class WatcherService {
         this.timers.set(repoPath, setTimeout(deliver, performanceService.get().watcherDelayMs))
         return
       }
+      // Let a running scan finish and rest in proportion to what it cost. The
+      // batch keeps collecting meanwhile, so nothing is dropped, and a refresh
+      // the user asks for in between can still cover it.
+      const pause = batch === 'remote' ? 0 : statusScanPause(repoPath)
+      if (pause > 0) {
+        this.timers.set(repoPath, setTimeout(deliver, pause))
+        return
+      }
       if (rebuildTracked) {
         rebuildTracked = false
         void refreshTracked().then(refreshDirectories).catch(error => logService.warn('watcher.tracked', String(error)))
@@ -156,7 +169,10 @@ class WatcherService {
       const delay = performanceService.get().watcherDelayMs
       // Fold directory mtime noise into a bounded trailing refresh. A real
       // filename, rename or unknown event immediately restores normal latency.
-      const wait = directoryOnly ? Math.min(Math.max(1200, delay), Math.max(0, started + Math.max(2000, delay) - Date.now())) : delay
+      // Without the burst limit a steady stream of saves would postpone the
+      // refresh for as long as it lasted.
+      const wait = directoryOnly ? Math.min(Math.max(1200, delay), Math.max(0, started + Math.max(2000, delay) - Date.now()))
+        : Math.min(delay, Math.max(0, started + MAX_BURST_MS - Date.now()))
       this.timers.set(repoPath, setTimeout(deliver, wait))
     }
     let indexTimer: ReturnType<typeof setTimeout> | undefined
@@ -186,7 +202,10 @@ class WatcherService {
       // A separate git directory (worktree) is reported relative to itself.
       const label = (file: string) => file && metadata ? `[git dir] ${file}` : file
       if (process.platform === 'win32' || process.platform === 'darwin') {
-        try {
+        let restartTimer: ReturnType<typeof setTimeout> | undefined
+        let close = () => {}
+        const open = (failures: number) => {
+          const openedAt = Date.now()
           const watcher = fsWatch(root, { recursive: true }, (_event, filename) => {
             // Directory mtime changes (e.g. LFS cache/index.lock) are not edits.
             // A rename of .git itself may mean metadata was replaced or removed.
@@ -197,8 +216,29 @@ class WatcherService {
               fire(filename === null, label(name), !metadata && _event === 'change' && actorDirectories.has(name.replace(/\\/g, '/')))
             }
           })
-          watcher.on('error', onError)
-          disposers.push(() => watcher.close())
+          close = () => watcher.close()
+          // Node closes a native watcher before reporting its error, so without
+          // a replacement every later change would go unnoticed.
+          watcher.on('error', (error: Error) => {
+            onError(error)
+            watcher.close()
+            restart(Date.now() - openedAt > 60_000 ? 0 : failures)
+          })
+        }
+        const restart = (failures: number) => {
+          if (restartTimer || !current()) return
+          restartTimer = setTimeout(() => {
+            restartTimer = undefined
+            if (!current()) return
+            try { open(failures + 1) } catch { restart(failures + 1); return }
+            logService.info('watcher', `Watching ${metadata ? 'Git metadata' : 'files'} again after the native watch stopped`)
+            // Changes made while nothing was watching are unknown.
+            fire(true, '[watch restarted]')
+          }, Math.min(MAX_RESTART_DELAY_MS, 1000 * 2 ** failures))
+        }
+        try {
+          open(0)
+          disposers.push(() => { if (restartTimer) clearTimeout(restartTimer); close() })
           return
         } catch (error) { logService.warn('watcher', 'Native watch unavailable: ' + String(error)) }
       }

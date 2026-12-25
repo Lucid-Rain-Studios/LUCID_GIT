@@ -15,6 +15,7 @@ import { useDialogStore } from '@/stores/dialogStore'
 import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { computeGraph, branchColor, GraphNode, ROW_H, DOT_R, GRAPH_PAD, LineSegment } from '@/components/history/graphLayout'
 import { FileTree } from '@/components/changes/FileTree'
+import { VirtualRows, useRowPin } from '@/components/ui/VirtualRows'
 import { CommitBox } from '@/components/changes/CommitBox'
 import { StashPanel } from '@/components/changes/StashPanel'
 import { FilePathText } from '@/components/ui/FilePathText'
@@ -1398,6 +1399,7 @@ function CommitFileRow({ f, selected, repoPath, commitHash, remoteUrl, onClick }
   const [hover,  setHover]  = useState(false)
   const [ctx,    setCtx]    = useState<{ x: number; y: number } | null>(null)
   const [blame,  setBlame]  = useState(false)
+  useRowPin(ctx !== null || blame)
   const ctxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -1553,8 +1555,11 @@ const LEFT_WIDTH_KEY = 'lucid-git:timeline-left-width'
 
 export function TimelinePanel({ repoPath }: { repoPath: string }) {
   const opRun        = useOperationStore(s => s.run)
-  const { fileStatus, isLoading, refreshStatus, historyTick } = useRepoStore()
-  const { locks }    = useLockStore()
+  const fileStatus    = useRepoStore(s => s.fileStatus)
+  const isLoading     = useRepoStore(s => s.isLoading)
+  const refreshStatus = useRepoStore(s => s.refreshStatus)
+  const historyTick   = useRepoStore(s => s.historyTick)
+  const locks         = useLockStore(s => s.locks)
   const { accounts, currentAccountId } = useAuthStore()
   const currentUserName = accounts.find(a => a.userId === currentAccountId)?.login ?? null
 
@@ -1571,6 +1576,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
     return { kind: 'working', file }
   }, [pickedCenterFile, fileStatus])
   const [timelineStagePaths, setTimelineStagePaths] = useState<Set<string>>(new Set())
+  const timelineStageList = useMemo(() => [...timelineStagePaths], [timelineStagePaths])
   const knownTimelineStagePaths = useRef<Set<string>>(new Set())
 
   useEffect(() => {
@@ -1686,6 +1692,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
   const visibleCommitFiles = React.useMemo(() => commitFiles.filter(file =>
     [file.path, file.oldPath].some(path => path?.replace(/\\/g, '/').toLowerCase().includes(commitFileQuery))
   ), [commitFiles, commitFileQuery])
+  const commitFileKey = useCallback((index: number) => visibleCommitFiles[index].path, [visibleCommitFiles])
   useEffect(() => setCommitFileSearch(''), [repoPath])
 
   // ── Right column ───────────────────────────────────────────────────────────
@@ -2062,6 +2069,14 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
     }
     return displayedNodes[0]?.lane ?? 0
   }, [displayedNodes, branches, branchTips])
+  // Rebuilt only when the files or the selection change, not on every hover or resize.
+  const selectCenterFileRef = useRef(selectCenterFile)
+  selectCenterFileRef.current = selectCenterFile
+  const blueprintFiles = useMemo(() => centerFile?.kind === 'commit' && selectedCommit
+    ? commitFiles.filter(f => /\.(uasset|umap)$/i.test(f.path)).map(file => ({ path: file.path, selected: centerFile?.kind === 'commit' && centerFile.file.path === file.path, onSelect: () => selectCenterFileRef.current({ kind: 'commit', file, commitHash: selectedCommit.hash }) }))
+    : fileStatus.filter(f => /\.(uasset|umap)$/i.test(f.path)).map(file => ({ path: file.path, selected: centerFile?.kind === 'working' && centerFile.file.path === file.path && centerFile.file.staged === file.staged, stage: file.staged ? 'Staged' : 'Unstaged', onSelect: () => selectCenterFileRef.current({ kind: 'working', file }) })),
+  [centerFile, selectedCommit, commitFiles, fileStatus])
+
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
 
@@ -2308,7 +2323,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
                 onBlameDeps={() => {}}
               />
             </div>
-            <CommitBox deferredStagePaths={[...timelineStagePaths]} />
+            <CommitBox deferredStagePaths={timelineStageList} />
             {/* Stash section */}
             <div style={{ flexShrink: 0 }}>
               <button
@@ -2360,25 +2375,36 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
             <div style={{ padding: '8px 12px', flexShrink: 0, borderBottom: '1px solid #1e2436' }}>
               <input type="search" aria-label="Search changed files" placeholder="Search files by name or path…" value={commitFileSearch} onChange={event => setCommitFileSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setCommitFileSearch('') }} style={{ width: '100%', boxSizing: 'border-box', padding: '7px 9px', borderRadius: 4, border: '1px solid var(--lg-border)', background: 'var(--lg-bg-secondary)', color: 'var(--lg-text-primary)', font: '12px var(--lg-font-ui)' }} />
             </div>
+            {!commitFilesLoading && visibleCommitFiles.length > 0 ? (
+              <VirtualRows
+                key={selectedCommit.hash} count={visibleCommitFiles.length} size={34}
+                getKey={commitFileKey} style={{ flex: 1, minHeight: 0 }}
+              >
+                {index => {
+                  const f = visibleCommitFiles[index]
+                  return (
+                    <CommitFileRow
+                      f={f}
+                      selected={centerFile?.kind === 'commit' && centerFile.file.path === f.path}
+                      repoPath={repoPath}
+                      commitHash={selectedCommit.hash}
+                      remoteUrl={remoteUrl}
+                      onClick={() => selectCenterFile({ kind: 'commit', file: f, commitHash: selectedCommit.hash })}
+                    />
+                  )
+                }}
+              </VirtualRows>
+            ) : (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               {commitFilesLoading ? (
                 <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '12px 14px' }}>Loading…</p>
               ) : commitFiles.length === 0 ? (
                 <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '12px 14px' }}>No file changes</p>
-              ) : visibleCommitFiles.length === 0 ? (
+              ) : (
                 <p role="status" style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: 'var(--lg-text-secondary)', padding: '12px 14px' }}>No files match your search.</p>
-              ) : visibleCommitFiles.map(f => (
-                <CommitFileRow
-                  key={f.path}
-                  f={f}
-                  selected={centerFile?.kind === 'commit' && centerFile.file.path === f.path}
-                  repoPath={repoPath}
-                  commitHash={selectedCommit.hash}
-                  remoteUrl={remoteUrl}
-                  onClick={() => selectCenterFile({ kind: 'commit', file: f, commitHash: selectedCommit.hash })}
-                />
-              ))}
+              )}
             </div>
+            )}
           </div>
         ) : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -2391,7 +2417,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
 
       {/* ── Right column ──────────────────────────────────────────────────── */}
       <FileDetailsSidePanel
-        blueprintFiles={centerFile?.kind === 'commit' && selectedCommit ? commitFiles.filter(f => /\.(uasset|umap)$/i.test(f.path)).map(file => ({ path: file.path, selected: centerFile?.kind === 'commit' && centerFile.file.path === file.path, onSelect: () => selectCenterFile({ kind: 'commit', file, commitHash: selectedCommit.hash }) })) : fileStatus.filter(f => /\.(uasset|umap)$/i.test(f.path)).map(file => ({ path: file.path, selected: centerFile?.kind === 'working' && centerFile.file.path === file.path && centerFile.file.staged === file.staged, stage: file.staged ? 'Staged' : 'Unstaged', onSelect: () => selectCenterFile({ kind: 'working', file }) }))}
+        blueprintFiles={blueprintFiles}
         filePath={centerFile?.file.path ?? null}
         hash={centerFile?.kind === 'commit' ? centerFile.commitHash : centerFile?.file.staged ? 'INDEX' : 'WORKING'}
         repoPath={repoPath}

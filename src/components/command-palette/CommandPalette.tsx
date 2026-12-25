@@ -56,7 +56,9 @@ export function CommandPalette({
   onClone,
   onAddAccount,
 }: CommandPaletteProps) {
-  const { repoPath, refreshStatus, bumpSyncTick } = useRepoStore()
+  const repoPath = useRepoStore(s => s.repoPath)
+  const refreshStatus = useRepoStore(s => s.refreshStatus)
+  const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
   const { accounts, currentAccountId } = useAuthStore()
   const [syncing, setSyncing] = useState(false)
   const [query, setQuery] = useState('')

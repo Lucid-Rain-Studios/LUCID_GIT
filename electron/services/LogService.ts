@@ -20,6 +20,8 @@ interface LogSession {
   endedAt?: string
   platform: string
   entries: LogEntry[]
+  /** Older entries removed to keep the log within its size limit. */
+  trimmed?: number
 }
 
 interface LogStore {
@@ -30,6 +32,12 @@ const MAX_SESSIONS = 5
 /** Clear writes `<store>.cleared-<timestamp>.json` first; only the newest few are kept. */
 const CLEARED_BACKUP_INFIX = '.cleared-'
 const MAX_CLEARED_BACKUPS = 3
+// The whole store is rewritten on every flush, so its size is a per-flush cost.
+const MAX_SESSION_CHARS = 1_000_000
+const MAX_MESSAGE_CHARS = 16_000
+/** Entries kept from the start of a trimmed session: version, startup and first errors. */
+const KEPT_HEAD_ENTRIES = 50
+const FLUSH_MS = 2000
 const PAD_TIME     = 12  // "HH:MM:SS.mmm"
 const PAD_LEVEL    = 5   // "ERROR"
 const PAD_SOURCE   = 20
@@ -48,10 +56,27 @@ const LAG_SAMPLE_MS = 500
 /** Below this a late tick is ordinary scheduling jitter, not a stall. */
 const LAG_REPORT_MS = 1000
 
+const entrySize = (entry: LogEntry) => entry.message.length + 100
+
+/** Drop the oldest entries after the head once a session is over its limit. */
+function trimSession(session: LogSession, size: number): number {
+  if (size <= MAX_SESSION_CHARS) return size
+  const head = session.entries.slice(0, KEPT_HEAD_ENTRIES)
+  const rest = session.entries.slice(KEPT_HEAD_ENTRIES)
+  // Trim well below the limit so a busy session is not trimmed on every line.
+  let dropped = 0
+  while (dropped < rest.length && size > MAX_SESSION_CHARS * 0.8) size -= entrySize(rest[dropped++])
+  if (dropped === 0) return size
+  session.trimmed = (session.trimmed ?? 0) + dropped
+  session.entries = [...head, ...rest.slice(dropped)]
+  return size
+}
+
 class LogService {
   private storePath: string | null = null
   private pastSessions: LogSession[] = []
   private current: LogSession | null = null
+  private currentSize = 0
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private readonly profiler = new StallProfiler(message => this.warn('perf.cpu', message))
   private lagTimer: ReturnType<typeof setNodeInterval> | null = null
@@ -71,6 +96,7 @@ class LogService {
       platform:  process.platform,
       entries:   [],
     }
+    this.currentSize = 0
     this.add('INFO', 'app', `Session started — Lucid Git ${appVersion}  |  pid ${process.pid}  |  node ${process.versions.node}`)
   }
 
@@ -108,8 +134,16 @@ class LogService {
       previousUsage = usage
       const lag = now - this.lagDueAt
       this.lagDueAt = now + LAG_SAMPLE_MS
-      this.profiler.tick(lag >= LAG_REPORT_MS ? lag + LAG_SAMPLE_MS : 0)
+      // A late tick with an idle loop is the computer sleeping or starving the
+      // app of CPU time. Nothing here was running, so there is nothing to profile.
+      const idleGap = lag >= LAG_REPORT_MS && sample.active < lag / 2 && sample.idle >= lag / 2
+      this.profiler.tick(lag >= LAG_REPORT_MS && !idleGap ? lag + LAG_SAMPLE_MS : 0)
       if (lag < LAG_REPORT_MS) return
+      if (idleGap) {
+        this.info('perf.event-loop', `Timer ran ${(lag / 1000).toFixed(1)}s late while the main process was idle `
+          + `(active ${Math.round(sample.active)}ms) — the computer slept or was busy with other programs, not a Lucid Git stall.`)
+        return
+      }
       this.worstLagMs = Math.max(this.worstLagMs, lag)
       this.warn(
         'perf.event-loop',
@@ -175,13 +209,20 @@ class LogService {
 
   private add(level: LogLevel, source: string, message: string): void {
     if (!this.current) return
-    this.current.entries.push({ ts: new Date().toISOString(), level, source, message })
+    if (message.length > MAX_MESSAGE_CHARS) {
+      message = `${message.slice(0, MAX_MESSAGE_CHARS)}\n… ${message.length - MAX_MESSAGE_CHARS} more characters not logged`
+    }
+    const entry = { ts: new Date().toISOString(), level, source, message }
+    this.current.entries.push(entry)
+    this.currentSize = trimSession(this.current, this.currentSize + entrySize(entry))
     this.schedulePersist()
   }
 
   private schedulePersist(): void {
-    if (this.flushTimer) clearTimeout(this.flushTimer)
-    this.flushTimer = setTimeout(() => this.persist(), 2000)
+    // Not a debounce: steady logging would postpone the write forever and lose
+    // everything in a crash.
+    if (this.flushTimer) return
+    this.flushTimer = setTimeout(() => { this.flushTimer = null; this.persist() }, FLUSH_MS)
   }
 
   private persist(sync = false): void {
@@ -204,6 +245,7 @@ class LogService {
     try {
       const store = readJson(this.storePath, (value): value is LogStore => isRecord(value) && Array.isArray(value.sessions) && value.sessions.every(session => isRecord(session) && Array.isArray(session.entries)), { sessions: [] })
       this.pastSessions = (store.sessions ?? []).slice(-MAX_SESSIONS)
+      for (const session of this.pastSessions) trimSession(session, session.entries.reduce((sum, entry) => sum + entrySize(entry), 0))
     } catch (error) {
       console.error('Log history preserved for recovery:', error)
       this.storePath = this.storePath + '.recovery-' + Date.now() + '.json'
@@ -226,15 +268,18 @@ class LogService {
     this.flushTimer = null
     const past = this.pastSessions
     const entries = this.current.entries
+    const trimmed = this.current.trimmed
     this.pastSessions = []
     this.current.entries = []
+    this.current.trimmed = undefined
+    this.currentSize = 0
     const file = this.storePath
     const snapshot: LogStore = { sessions: [{ ...this.current, entries: [] }] }
     const hasContent = past.some(session => session.entries.length > 0) || entries.length > 0
     const backupFile = hasContent
       ? path.join(path.dirname(file), `${path.basename(file, '.json')}${CLEARED_BACKUP_INFIX}${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
       : null
-    const backup: LogStore = { sessions: [...past, { ...this.current, entries }] }
+    const backup: LogStore = { sessions: [...past, { ...this.current, entries, trimmed }] }
     const write = this.writes.then(async () => {
       if (backupFile) {
         await writeJsonAsync(backupFile, backup)
@@ -249,6 +294,8 @@ class LogService {
     } catch (error) {
       this.pastSessions = past
       this.current.entries = [...entries, ...this.current.entries]
+      this.current.trimmed = trimmed
+      this.currentSize = this.current.entries.reduce((sum, entry) => sum + entrySize(entry), 0)
       this.schedulePersist()
       throw new Error(`Logs were not cleared because the backup could not be saved: ${String(error)}`)
     }
@@ -286,6 +333,7 @@ class LogService {
       divider,
       ` SESSION  ${dateStr}${endStr}`,
       ` Platform: ${s.platform}`,
+      ...(s.trimmed ? [` ${s.trimmed.toLocaleString('en-US')} older entries were removed to limit the log size`] : []),
       divider,
     ].join('\n')
 

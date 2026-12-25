@@ -5,6 +5,7 @@ const http = require('node:http')
 const { component, find, store } = require('./renderer-harness')
 const { tmpDir, cleanup, git, DIST } = require('./helpers')
 const runner = require(path.join(DIST, 'util/dugite-exec'))
+const WORKERS = Math.min(8, Math.max(4, Math.floor(require('node:os').availableParallelism() / 2)))
 const flush = () => new Promise(resolve => setImmediate(resolve))
 function service(runnerMock, remote = 'https://github.com/owner/repo.git', maintenance = async () => {}) {
   const events = [], heat = []
@@ -81,7 +82,7 @@ test('an obsolete unlock ID cannot turn a writable replacement checkout read-onl
   })
 })
 
-test('40 unlocks use four isolated workers, report every outcome, and reconcile only once', async () => {
+test('40 unlocks use a bounded set of isolated workers, report every outcome, and reconcile only once', async () => {
   let active = 0, peak = 0, refreshes = 0, released = false
   const storages = new Set(), steps = [], pending = []
   const svc = service({
@@ -102,11 +103,11 @@ test('40 unlocks use four isolated workers, report every outcome, and reconcile 
     },
   })
   const running = svc.lockService.unlockFiles(tmpDir('unlock-unit-'), targets(40), '', '', step => steps.push(step))
-  for (let i = 0; i < 100 && pending.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 5))
-  expect(pending).toHaveLength(4); expect(refreshes).toBe(0)
+  for (let i = 0; i < 100 && pending.length < WORKERS; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  expect(pending).toHaveLength(WORKERS); expect(refreshes).toBe(0)
   released = true; pending.forEach(resolve => resolve())
   const result = await running
-  expect(peak).toBe(4); expect(storages.size).toBe(4); expect(refreshes).toBe(1)
+  expect(peak).toBe(WORKERS); expect(storages.size).toBe(WORKERS); expect(refreshes).toBe(1)
   expect(result.unlocked).toHaveLength(39)
   expect(result.failed).toEqual([{ filePath: 'file-7.txt', error: 'Error: ownership changed' }])
   expect(result.locks.map(lock => lock.id)).toEqual(['7'])
@@ -182,7 +183,7 @@ test('real Git LFS unlocks 40 locks concurrently without corrupting cache or cha
     expect(commands.filter(event => event.argv.includes('ls-files'))).toHaveLength(0)
     expect(result.failed).toEqual([]); expect(result.refreshError).toBeUndefined()
     expect(result.unlocked).toHaveLength(40); expect(result.locks).toEqual([])
-    expect(peak).toBeGreaterThan(1); expect(peak).toBeLessThanOrEqual(4); expect(verifies).toBe(1)
+    expect(peak).toBeGreaterThan(1); expect(peak).toBeLessThanOrEqual(WORKERS); expect(verifies).toBe(1)
     expect(JSON.parse((await runner.exec(['lfs', 'locks', '--local', '--json'], dir)).stdout)).toEqual([])
     expect(git(dir, 'status', '--porcelain')).toBe('')
     for (const item of items.slice(0, -1)) {

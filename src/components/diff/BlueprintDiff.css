@@ -344,7 +344,7 @@
 .bp-choice-detail { flex-shrink:0; margin-left:auto; font-size:11px; white-space:nowrap; }
 .bp-choice-prefix { flex-shrink:0; color:var(--lg-text-secondary); font-size:11px; padding-right:6px; border-right:1px solid var(--lg-border-strong); }
 .bp-choice-list { margin-top:4px; padding:4px; max-height:min(240px,45cqh); overflow:auto; border:1px solid var(--lg-border-strong); border-radius:var(--lg-radius); background:var(--lg-bg-secondary); }
-.bp-choice-list>button { background:transparent; border-color:transparent; gap:8px; }
+.bp-choice-list>button { content-visibility:auto; contain-intrinsic-size:auto 34px; background:transparent; border-color:transparent; gap:8px; }
 .bp-choice-list>button[aria-selected=true],.bp-choice-list>button:focus-visible { background:rgba(var(--lg-accent-rgb),.1); }
 .bp-choice-check { flex-shrink:0; color:var(--lg-accent); }
 .bp-choice-check.hidden { visibility:hidden; }

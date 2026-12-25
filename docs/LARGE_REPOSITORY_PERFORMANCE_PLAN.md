@@ -1,8 +1,87 @@
 # Lucid Git performance plan for large Unreal operations
 
-**Status** — Proposed implementation and test protocol for the Windows Electron app. The targets below are starting budgets. The full stress matrix has not been run.
+**Status** — Implemented on the `large-repo-performance` branch, with the deviations and measurements in [Implementation record](#implementation-record). The proposal and test protocol below are kept as written. Scenarios the record does not mention have not been run.
 
 **Goal** — During Fix Up Redirectors, a developer can browse Changes, inspect locks, request Fetch and see what is running. When Unreal finishes, the app shows the exact Git and LFS state, including edits made during a scan.
+
+## Implementation record
+
+Written December 25, 2026. Where this section and the proposal disagree, this section describes the code.
+
+### What was built
+
+| Change | Result | Difference from the proposal |
+| --- | --- | --- |
+| 1. Watcher pacing | A burst is delivered after at most ten seconds. After a scan, automatic refreshes rest for as long as that scan ran, up to ten seconds. A native watch that fails is reopened with backoff and followed by one full refresh. | No burst mode and no thresholds. The pause follows the measured cost of each scan, so small repositories keep their normal timing. A running fetch still defers scans and wins over the ten-second limit. |
+| 2. Visible rows | Changes, Locked Files, Timeline, Dashboard, History, Stash, Tools, notifications and the merged-PR dialog mount only nearby rows ([VirtualRows](../src/components/ui/VirtualRows.tsx)). Rows with an open menu, a dialog or keyboard focus stay mounted. | Lists that share a scroller with other content use `content-visibility` instead. |
+| 3. Progress | Batch steps reach the interface at most ten times a second. The last state of every file is kept, and it is published before completion. | Done in [operationStore](../src/stores/operationStore.ts). The messages between processes are unchanged; publishing was the cost. |
+| 4. Interactive work first | Lock checks no longer hold a repository read slot. A status scan has its own five-minute deadline that starts when the scan starts. | The existing gate was kept. |
+| 5. Status reuse | Components subscribe to single fields, so unrelated updates no longer redraw them. | Rows are not reconciled object by object. With few mounted rows it saved nothing measurable. |
+| 6. Lock checks | Scheduled polls rest for as long as the last listing took, up to five minutes. Locking a folder lists the server twice instead of once per file. | No 30-second metadata cache. It could hide a real ownership change, and listing is no longer a visible cost. |
+| 7. History writes | Batches of 512 with a pause between them. | No worker. No main-process pause in the runs below came near the 500 ms budget. |
+| 8. Diagnostics | Status scans, stalls and watcher bursts are summarized. The session log is capped at one million characters and written at most every two seconds. Time asleep is no longer reported as a stall. | No correlation IDs. |
+
+### Problems found by the stress test
+
+- **Unstage compared every selected path with every tracked file.** It now writes the index entries directly. The result is tested against `git reset`, including renames, executable modes, conflicts, files replaced by folders and the first commit.
+- **Discarding a selection started Git LFS and the checkout hook twice for about every hundred files.** Paths now go to Git in batches of 1,000. On a 10,000-file repository, discarding 1,000 files fell from 35 to 6 seconds.
+- **A slow status scan was stopped after 30 seconds, including the time it spent waiting.** That discarded the refreshed index, so the next scan was slow too.
+- **Bulk unlock used four Git LFS processes.** It now uses up to eight, depending on the processor.
+
+### Measurements
+
+One run per value, on one 24-thread Windows 11 machine, with synthetic LFS assets and a local Git and lock server. Treat small differences as noise.
+
+**Interface at 10,000 changed files and 9,000 locks**
+
+| Action | 1.6.0 | New |
+| --- | ---: | ---: |
+| Open the repository | 7.8 s | 2.1 s |
+| Show Changes | 16.1 s | 0.2 s |
+| Select one file | 2.8 s | 0.1 s |
+| Show Locked Files | 5.4 s | 0.1 s |
+| Filter locks | 2.7 s | 0.7 s |
+| Longest interface freeze | 5.8 s | 0.07 s |
+| Page elements while showing Changes | 134,385 | 792 |
+
+The 1.6.0 window crashed once in this run, about when the Dashboard was shown.
+
+**Interface of the new build at each size**
+
+| Changed files | Open | Show Changes | Show Locked Files | Longest interface freeze | Longest main-process pause |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.6 s | 0.2 s | 0.1 s | under 50 ms | 42 ms |
+| 25,000 | 4.0 s | 0.2 s | 0.4 s | 89 ms | 146 ms |
+| 50,000 | 7.9 s | 0.3 s | 0.6 s | 181 ms | 120 ms |
+
+During 15 seconds of continuous saves, 1.6.0 ran no scan at all. The new build ran one or two. At 50,000 files the last edit appeared after 13 seconds.
+
+**Git operations**
+
+| Operation | 1.6.0, 2,000 files | New, 2,000 files | 1.6.0, 10,000 files | New, 10,000 files |
+| --- | ---: | ---: | ---: | ---: |
+| Stage all | 6.3 s | 6.5 s | 33.6 s | 28.9 s |
+| Unstage all | 16.5 s | 0.4 s | 87.8 s | 1.2 s |
+| Stash all | 11.4 s | 19.4 s | 64.3 s | 89.6 s |
+| Pop the stash | 3.2 s | 10.0 s | 16.9 s | 48.0 s |
+| Push, releasing 400 locks | 51.4 s | 27.2 s | stopped | 32.2 s |
+| Discard 1,000 selected | 18.3 s | 5.5 s | stopped | 5.4 s |
+| Unlock 200 files | 22.3 s | 13.1 s | stopped | 12.3 s |
+
+At 10,000 files 1.6.0 stopped with `git:status timed out after 30.1s`. The new build passed all 20 correctness checks with no errors in its log.
+
+Stash and pop are slower here only because this sequence unstages first. The old unstage made Git LFS process every file again, which prepared the later steps. Unstage, stash and pop together take 139 seconds at 10,000 files, down from 169. Without the unstage, repeated runs of both builds took the same time within 0.6 seconds at 1,000 files.
+
+**30-minute soak of the new build at 25,000 changed files.** Saves, page changes, staging and commits ran throughout. Interface memory went from 45 to 40 MB and main-process memory stayed between 17 and 32 MB. The longest interface freeze was 82 ms and the longest main-process pause was 134 ms. The log held no errors.
+
+### Not covered
+
+- Fix Up Redirectors in a running Unreal Editor. Use a disposable project copy with isolated remotes.
+- A real GitHub LFS server. The tests use a local one, so network time and rate limits are missing.
+- Real asset sizes. The synthetic assets are small, so transfer and hashing cost more in practice.
+- Staging, stashing and restoring LFS files pass through Git LFS one file at a time, about 3 to 6 ms each here. The app cannot shorten that. It stays usable while they run.
+
+Run the harness with `node scripts/stress/run.cjs --files 10000 --phases ui,storm,git`. It creates its own repositories, remote and lock server in the temporary folder.
 
 ## Evidence and baseline
 

@@ -16,7 +16,12 @@ interface CommitBoxProps {
 }
 
 export function CommitBox({ deferredStagePaths }: CommitBoxProps = {}) {
-  const { repoPath, fileStatus, refreshStatus, bumpSyncTick, historyTick, syncTick } = useRepoStore()
+  const repoPath = useRepoStore(s => s.repoPath)
+  const fileStatus = useRepoStore(s => s.fileStatus)
+  const refreshStatus = useRepoStore(s => s.refreshStatus)
+  const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
+  const historyTick = useRepoStore(s => s.historyTick)
+  const syncTick = useRepoStore(s => s.syncTick)
   const opRun = useOperationStore(s => s.run)
   const dialog = useDialogStore()
 

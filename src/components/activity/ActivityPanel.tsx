@@ -195,7 +195,7 @@ function EventRow({ event }: { event: ActivityEvent }) {
 
 export function ActivityPanel({ repoPath }: ActivityPanelProps) {
   const panelPollMs = usePerformanceStore(s => s.settings.panelPollSeconds) * 1000
-  const { syncTick } = useRepoStore()
+  const syncTick = useRepoStore(s => s.syncTick)
   const [events, setEvents]   = useState<ActivityEvent[]>([])
   const [loading, setLoading] = useState(false)
   const [filter, setFilter]   = useState<FilterId>('all')

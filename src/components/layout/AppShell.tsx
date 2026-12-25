@@ -202,7 +202,7 @@ export function AppShell() {
   }), [])
   const prTick = useRepoStore(s => s.prTick)
   useAutoFetch(repoPath)
-  const { updateStep } = useOperationStore()
+  const updateStep = useOperationStore(s => s.updateStep)
 
   // Auto-open the cherry-pick conflict dialog if a previous session left
   // CHERRY_PICK_HEAD around (e.g. user closed the app mid-resolution).
@@ -232,7 +232,8 @@ export function AppShell() {
     return () => { void ipc.presenceUpdate('', account.login, entry).catch(() => {}) }
   }, [repoPath, currentAccountId, accounts])
 
-  const { loadLocks, setLocks } = useLockStore()
+  const loadLocks = useLockStore(s => s.loadLocks)
+  const setLocks = useLockStore(s => s.setLocks)
 
   const { notifications, push: pushNotification, resolveRequest, clearResolveRequest } = useNotificationStore()
   const showStatusToast = useStatusToastStore(s => s.show)

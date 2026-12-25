@@ -12,6 +12,7 @@ import { useLockStore } from '@/stores/lockStore'
 import { useAuthStore } from '@/stores/authStore'
 import { ActionBtn as SharedActionBtn } from '@/components/ui/ActionBtn'
 import { HunkStagingDialog } from './HunkStagingDialog'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 
 // ── Content Browser tree types ────────────────────────────────────────────────
 
@@ -26,6 +27,17 @@ interface FolderNode {
 type FlatRow =
   | { type: 'folder'; folder: FolderNode; depth: number; collapsed: boolean }
   | { type: 'file'; file: FileStatus; depth: number }
+
+type ListRow = FlatRow | { type: 'header'; section: 'staged' | 'unstaged' }
+
+const ROW_HEIGHT = { header: 26, folder: 28, file: 36 } as const
+// Stable key per file row (staged and unstaged can have the same path)
+const pathKey = (file: FileStatus) => `${file.staged ? 's' : 'u'}:${file.path}`
+const rowKey = (row: ListRow) => row.type === 'file' ? pathKey(row.file) : row.type === 'folder' ? `folder:${row.folder.fullPath}` : `header:${row.section}`
+
+// Added includes staged additions and files never added to the index.
+const isAddedFile = (file: FileStatus) => file.indexStatus === 'A' || file.indexStatus === 'C' || file.indexStatus === '?' || file.workingStatus === '?'
+const isUnmerged = (file: FileStatus) => file.indexStatus === 'U' || file.workingStatus === 'U' || (file.indexStatus === 'A' && file.workingStatus === 'A') || (file.indexStatus === 'D' && file.workingStatus === 'D')
 
 function buildTree(files: FileStatus[]): FolderNode {
   const root: FolderNode = { name: '', fullPath: '', children: new Map(), count: 0, files: [] }
@@ -224,7 +236,7 @@ export function FileTree({
   const [mergeBranch, setMergeBranch] = useState<string | null>(null)
   // Keyed on what a merge changes, not the array: every refresh yields a new
   // array, and each lookup costs several git processes on a large repository.
-  const hasUnmerged = files.some(file => file.indexStatus === 'U' || file.workingStatus === 'U' || (file.indexStatus === 'A' && file.workingStatus === 'A') || (file.indexStatus === 'D' && file.workingStatus === 'D'))
+  const hasUnmerged = useMemo(() => files.some(isUnmerged), [files])
   const mergeKey = `${files.length}:${hasUnmerged}`
   useEffect(() => {
     let cancelled = false
@@ -240,12 +252,10 @@ export function FileTree({
   const { accounts, currentAccountId } = useAuthStore()
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null
   const canStage = useMemo(() => createStageGuard(locks, currentLogin), [locks, currentLogin])
-  const canSelectAllDeferredStagePaths = isDeferredStaging
-    && files.some(file => canStage(file.path) && !deferredStagePaths?.has(file.path))
-  // Added includes staged additions and files never added to the index.
-  const isAddedFile = (file: FileStatus) => file.indexStatus === 'A' || file.indexStatus === 'C' || file.indexStatus === '?' || file.workingStatus === '?'
-  const addedFiles = files.filter(isAddedFile)
-  const changedFiles = files.filter(file => !isAddedFile(file))
+  const canSelectAllDeferredStagePaths = useMemo(() => isDeferredStaging
+    && files.some(file => canStage(file.path) && !deferredStagePaths?.has(file.path)), [isDeferredStaging, files, canStage, deferredStagePaths])
+  const addedFiles = useMemo(() => files.filter(isAddedFile), [files])
+  const changedFiles = useMemo(() => files.filter(file => !isAddedFile(file)), [files])
 
   // ── Multi-select state ─────────────────────────────────────────────────────
   const [multiPaths, setMultiPaths]         = useState<Set<string>>(new Set())
@@ -271,15 +281,19 @@ export function FileTree({
     return () => document.removeEventListener('keydown', handler)
   }, [multiPaths.size])
 
-  // Stable key per file row (staged and unstaged can have the same path)
-  const pathKey = (file: FileStatus) => `${file.staged ? 's' : 'u'}:${file.path}`
-
   const tree = useMemo(() => treeMode ? buildTree(isDeferredStaging ? staged : files) : null,
     [treeMode, files, staged, isDeferredStaging])
   const treeRows = useMemo(() => tree ? flattenTree(tree, 0, collapsedFolders) : [], [tree, collapsedFolders])
   const allFlatFiles = useMemo(() => treeMode
     ? treeRows.flatMap(row => row.type === 'file' ? [row.file] : [])
     : [...staged, ...unstaged], [treeMode, treeRows, staged, unstaged])
+  const rows = useMemo<ListRow[]>(() => {
+    if (treeMode) return treeRows
+    const section = (name: 'staged' | 'unstaged', list: FileStatus[]): ListRow[] => list.length === 0 ? []
+      : [{ type: 'header', section: name }, ...list.map(file => ({ type: 'file' as const, file, depth: 0 }))]
+    return [...section('staged', staged), ...section('unstaged', unstaged)]
+  }, [treeMode, treeRows, staged, unstaged])
+  const rowKeyAt = useCallback((index: number) => rowKey(rows[index]), [rows])
 
   useEffect(() => {
     setMultiPaths(new Set())
@@ -385,9 +399,10 @@ export function FileTree({
   }
 
   // Bulk action helpers
-  const multiSelected = allFlatFiles.filter(f => multiPaths.has(pathKey(f)))
+  const multiSelected = useMemo(() => multiPaths.size === 0 ? [] : allFlatFiles.filter(f => multiPaths.has(pathKey(f))), [allFlatFiles, multiPaths])
+  const allCommitSelected = useMemo(() => isDeferredStaging && staged.every(file => deferredStagePaths?.has(file.path)), [isDeferredStaging, staged, deferredStagePaths])
   const multiUnstaged = multiSelected.filter(f => !f.staged)
-  const stageable = unstaged.filter(f => canStage(f.path))
+  const stageable = useMemo(() => unstaged.filter(f => canStage(f.path)), [unstaged, canStage])
   const multiStageable = multiUnstaged.filter(f => canStage(f.path))
   const multiStaged   = multiSelected.filter(f => f.staged)
   const selectedFileCount = new Set(multiSelected.map(file => file.path)).size
@@ -586,119 +601,62 @@ export function FileTree({
         </div>
       </div>
 
-      {/* File list */}
-      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}>
-
-        {/* ── Content Browser (tree) mode ── */}
-        {treeMode && treeRows.map(row =>
-            row.type === 'folder'
-              ? <FolderRow
-                  key={`folder-${row.folder.fullPath}`}
-                  folder={row.folder} depth={row.depth} collapsed={row.collapsed}
-                  onToggle={() => toggleFolder(row.folder.fullPath)}
-                  selection={folderSelections.get(row.folder)}
-                  onToggleSelection={checked => selectFolder(row.folder, checked)}
-                />
-              : <div key={`file-${row.file.staged ? 's' : 'u'}-${row.file.path}`}
-                  style={{ paddingLeft: row.depth * 14 }}>
-                  <FileRow
-                    file={row.file} repoPath={repoPath}
-                    selected={selectedPath === row.file.path}
-                    isMultiSelected={multiPaths.has(pathKey(row.file))}
-                    checkboxChecked={isDeferredStaging ? isCommitSelected(row.file) : undefined}
-                    lock={lockFor(row.file)} currentUserName={currentUserName}
-                    onSelect={(e) => handleFileClick(row.file, e)} onRefresh={onRefresh}
-                    onToggleCheckbox={isDeferredStaging ? () => toggleCommitSelected(row.file) : undefined}
-                    onBlameDeps={onBlameDeps}
-                    onMultiContextMenu={multiPaths.size >= 2 && multiPaths.has(pathKey(row.file))
-                      ? (e) => setMultiCtx({ x: e.clientX, y: e.clientY })
-                      : undefined}
-                  />
-                </div>
-          )}
-
-        {/* ── Flat list mode ── */}
-        {!treeMode && <>
-          {isDeferredStaging && staged.length > 0 && (
-            <section>
-              <SectionHeader
-                label="Staged" count={staged.length}
-                allChecked={staged.every(f => isCommitSelected(f))}
-                onToggleAll={() => {
-                  const allSelected = staged.every(f => isCommitSelected(f))
-                  onSetDeferredStagePaths?.(allSelected ? [] : staged.map(f => f.path))
-                }}
-                color="#2ec573"
+      {/* File list — only the rows near the viewport are rendered; every selection lives above. */}
+      <VirtualRows
+        count={rows.length} getKey={rowKeyAt} size={index => ROW_HEIGHT[rows[index].type]}
+        style={{ flex: 1, minHeight: 0, overflowX: 'hidden' }}
+      >
+        {index => {
+          const row = rows[index]
+          if (row.type === 'folder') return (
+            <FolderRow
+              folder={row.folder} depth={row.depth} collapsed={row.collapsed}
+              onToggle={() => toggleFolder(row.folder.fullPath)}
+              selection={folderSelections.get(row.folder)}
+              onToggleSelection={checked => selectFolder(row.folder, checked)}
+            />
+          )
+          if (row.type === 'header') return row.section === 'unstaged' ? (
+            <SectionHeader
+              label="Changes" count={unstaged.length}
+              allChecked={false} onToggleAll={() => run('Staging all…', () => ipc.stage(repoPath, unstaged.map(f => f.path)))}
+              color="#f5a832"
+            />
+          ) : isDeferredStaging ? (
+            <SectionHeader
+              label="Staged" count={staged.length}
+              allChecked={allCommitSelected}
+              onToggleAll={() => onSetDeferredStagePaths?.(allCommitSelected ? [] : staged.map(f => f.path))}
+              color="#2ec573"
+            />
+          ) : (
+            <SectionHeader
+              label="Staged" count={staged.length}
+              allChecked onToggleAll={() => run('Unstaging all…', () => ipc.unstage(repoPath, staged.map(f => f.path)))}
+              color="#2ec573"
+            />
+          )
+          const { file } = row
+          const multi = multiPaths.has(pathKey(file))
+          return (
+            <div style={{ paddingLeft: row.depth * 14 }}>
+              <FileRow
+                file={file} repoPath={repoPath}
+                selected={selectedPath === file.path}
+                isMultiSelected={multi}
+                checkboxChecked={isDeferredStaging ? isCommitSelected(file) : undefined}
+                lock={lockFor(file)} currentUserName={currentUserName}
+                onSelect={(e) => handleFileClick(file, e)} onRefresh={onRefresh}
+                onToggleCheckbox={isDeferredStaging ? () => toggleCommitSelected(file) : undefined}
+                onBlameDeps={onBlameDeps}
+                onMultiContextMenu={multiPaths.size >= 2 && multi
+                  ? (e) => setMultiCtx({ x: e.clientX, y: e.clientY })
+                  : undefined}
               />
-              {staged.map(file => (
-                <FileRow
-                  key={`deferred-${file.path}`}
-                  file={file} repoPath={repoPath}
-                  selected={selectedPath === file.path}
-                  isMultiSelected={multiPaths.has(pathKey(file))}
-                  checkboxChecked={isCommitSelected(file)}
-                  lock={lockFor(file)} currentUserName={currentUserName}
-                  onSelect={(e) => handleFileClick(file, e)} onRefresh={onRefresh}
-                  onToggleCheckbox={() => toggleCommitSelected(file)}
-                  onBlameDeps={onBlameDeps}
-                  onMultiContextMenu={multiPaths.size >= 2 && multiPaths.has(pathKey(file))
-                    ? (e) => setMultiCtx({ x: e.clientX, y: e.clientY })
-                    : undefined}
-                />
-              ))}
-            </section>
-          )}
-
-          {!isDeferredStaging && staged.length > 0 && (
-            <section>
-              <SectionHeader
-                label="Staged" count={staged.length}
-                allChecked onToggleAll={() => run('Unstaging all…', () => ipc.unstage(repoPath, staged.map(f => f.path)))}
-                color="#2ec573"
-              />
-              {staged.map(file => (
-                <FileRow
-                  key={`staged-${file.path}`}
-                  file={file} repoPath={repoPath}
-                  selected={selectedPath === file.path && file.staged}
-                  isMultiSelected={multiPaths.has(pathKey(file))}
-                  lock={lockFor(file)} currentUserName={currentUserName}
-                  onSelect={(e) => handleFileClick(file, e)} onRefresh={onRefresh}
-                  onBlameDeps={onBlameDeps}
-                  onMultiContextMenu={multiPaths.size >= 2 && multiPaths.has(pathKey(file))
-                    ? (e) => setMultiCtx({ x: e.clientX, y: e.clientY })
-                    : undefined}
-                />
-              ))}
-            </section>
-          )}
-
-          {unstaged.length > 0 && (
-            <section>
-              <SectionHeader
-                label="Changes" count={unstaged.length}
-                allChecked={false} onToggleAll={() => run('Staging all…', () => ipc.stage(repoPath, unstaged.map(f => f.path)))}
-                color="#f5a832"
-              />
-              {unstaged.map(file => (
-                <FileRow
-                  key={`unstaged-${file.path}`}
-                  file={file} repoPath={repoPath}
-                  selected={selectedPath === file.path && !file.staged}
-                  isMultiSelected={multiPaths.has(pathKey(file))}
-                  lock={lockFor(file)} currentUserName={currentUserName}
-                  onSelect={(e) => handleFileClick(file, e)} onRefresh={onRefresh}
-                  onBlameDeps={onBlameDeps}
-                  onMultiContextMenu={multiPaths.size >= 2 && multiPaths.has(pathKey(file))
-                    ? (e) => setMultiCtx({ x: e.clientX, y: e.clientY })
-                    : undefined}
-                />
-              ))}
-            </section>
-          )}
-        </>}
-
-      </div>
+            </div>
+          )
+        }}
+      </VirtualRows>
 
       {/* Multi-select status bar */}
       {multiSelected.length > 0 && (

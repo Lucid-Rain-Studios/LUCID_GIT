@@ -64,8 +64,18 @@ test('merged-PR unlock sends one batch and shows how many files remain', async (
       window.finishBatch({ unlocked: f.slice(1), failed: [{ filePath: f[0], error: 'denied' }], locks: [window.lock(f[0], 0)] })
     })
     await expect(page.getByRole('alert')).toContainText('1 of 2,000 files failed to unlock. First error: denied')
-    await expect(page.getByText('✓ Unlocked')).toHaveCount(1999)
     await expect(page.getByRole('button', { name: 'Unlock all (1)' })).toBeEnabled()
+    await expect(page.getByText('Ready to unlock (1)')).toBeVisible()
+    // Only rows near the viewport exist; every other row must still be reachable.
+    await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toHaveCount(1)
+    expect(await page.getByText('✓ Unlocked').count()).toBeLessThan(60)
+    await page.getByText('✓ Unlocked').first().evaluate(row => {
+      let list = row.parentElement
+      while (!/(auto|scroll)/.test(getComputedStyle(list).overflowY)) list = list.parentElement
+      list.scrollTop = list.scrollHeight
+    })
+    await expect(page.getByText('A1999.uasset')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toHaveCount(0)
     expect(errors).toEqual([])
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })

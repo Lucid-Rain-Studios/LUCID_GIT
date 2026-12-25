@@ -12,7 +12,9 @@ import { gitActivitySnapshot } from './dugite-exec'
  * into one summary per window so a busy repository adds a handful of lines an
  * hour rather than one per refresh.
  *
- * Nothing here touches what a scan returns or when it runs.
+ * It never touches what a scan returns. The one thing it decides is how soon
+ * the watcher may ask for the next one (`statusScanPause`), because the true
+ * duration of a scan is known here and nowhere else.
  */
 
 /** A scan at least this slow, or queued this long for the repository, is logged on its own. */
@@ -23,6 +25,13 @@ const MAX_SAMPLES = 1000
 const MAX_TRIGGER_FOLDERS = 100
 /** A watcher fire this recent is the likeliest reason a status was asked for. */
 const WATCHER_ATTRIBUTION_MS = 10_000
+
+/** A scan quicker than this may repeat as often as the watcher's own delay allows. */
+const PACED_SCAN_MS = 500
+/** However slow the last scan was, a change is never held back longer than this. */
+const MAX_SCAN_PAUSE_MS = 10_000
+/** How soon to look again while a scan is still running. */
+const SCAN_RUNNING_RECHECK_MS = 500
 
 interface WatcherFire { at: number; file: string; events: number }
 
@@ -41,6 +50,7 @@ interface Window {
 
 const lastFire = new Map<string, WatcherFire>()
 const windows = new Map<string, Window>()
+const pacing = new Map<string, { running: number; endedAt: number; ranMs: number }>()
 let flushTimer: ReturnType<typeof setInterval> | null = null
 
 const repoKey = (repoPath: string) => path.resolve(repoPath).toLowerCase()
@@ -80,6 +90,20 @@ export function noteWatcherFire(repoPath: string, file: string, events: number):
   if (window.folders.has(folder) || window.folders.size < MAX_TRIGGER_FOLDERS) {
     window.folders.set(folder, (window.folders.get(folder) ?? 0) + 1)
   }
+}
+
+/**
+ * How long a watcher refresh should wait before starting another scan; 0 for
+ * none. Resting for as long as the last scan ran keeps continuous file changes
+ * from spending more than about half the time in `git status`, whatever the size
+ * of the repository. Refreshes the user asks for do not consult this.
+ */
+export function statusScanPause(repoPath: string): number {
+  const last = pacing.get(repoKey(repoPath))
+  if (!last) return 0
+  if (last.running > 0) return SCAN_RUNNING_RECHECK_MS
+  if (last.ranMs < PACED_SCAN_MS) return 0
+  return Math.max(0, last.endedAt + Math.min(last.ranMs, MAX_SCAN_PAUSE_MS) - Date.now())
 }
 
 export interface StatusScan {
@@ -127,6 +151,12 @@ export function beginStatusScan(repoPath: string, source: string): StatusScan {
     const endedAt = Date.now()
     const waitedMs = (startedAt ?? endedAt) - calledAt
     const ranMs = startedAt === null ? 0 : endedAt - startedAt
+    const pace = pacing.get(repoKey(repoPath))
+    if (pace && startedAt !== null) {
+      pace.running--
+      pace.endedAt = endedAt
+      pace.ranMs = ranMs
+    }
     const window = windowFor(repoPath)
     window.scans++
     window.bySource.set(source, (window.bySource.get(source) ?? 0) + 1)
@@ -145,7 +175,15 @@ export function beginStatusScan(repoPath: string, source: string): StatusScan {
   }
 
   return {
-    started() { startedAt = Date.now(); context = describeContext() },
+    started() {
+      if (startedAt !== null) return
+      startedAt = Date.now()
+      const key = repoKey(repoPath)
+      const pace = pacing.get(key) ?? { running: 0, endedAt: 0, ranMs: 0 }
+      pace.running++
+      pacing.set(key, pace)
+      context = describeContext()
+    },
     finish(files) { settle({ ok: true, files }) },
     fail(error) { settle({ ok: false, error }) },
   }

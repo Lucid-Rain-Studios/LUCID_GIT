@@ -143,7 +143,7 @@ export function PRDialog() {
   const { open, repoPath, headBranch, remoteUrl, closeDialog } = usePRStore()
   const branches                     = useRepoStore(s => s.branches)
   const bumpPrTick                   = useRepoStore(s => s.bumpPrTick)
-  const { locks }                    = useLockStore()
+  const locks = useLockStore(s => s.locks)
   const { accounts, currentAccountId } = useAuthStore()
   const showStatusToast = useStatusToastStore(s => s.show)
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null

@@ -2,13 +2,14 @@ import { isGitHubLockOwner } from '../../../electron/util/github-login'
 import { AppRightSelectionItem } from '@/components/ui/AppRightSelectionOptions'
 import { useBlueprintFileMenu } from '@/lib/useBlueprintFileMenu'
 import React, { useState, useCallback, useRef, useMemo } from 'react'
-import { ipc, Lock, LfsLocksMaintenanceResult, BulkUnlockResult } from '@/ipc'
+import { ipc, Lock, LfsLocksMaintenanceResult, BulkUnlockResult, OperationStep } from '@/ipc'
 import { useLockStore } from '@/stores/lockStore'
 import { useAuthStore } from '@/stores/authStore'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
 import { useDialogStore } from '@/stores/dialogStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { FilePathText } from '@/components/ui/FilePathText'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 
 interface LockedFilesPanelProps {
@@ -16,6 +17,15 @@ interface LockedFilesPanelProps {
   resolveRequest?: { repoPath: string; containsLocalChanges: string[]; availableToUnlock: string[] } | null
   onResolvedViewed?: () => void
 }
+
+interface OwnerGroup { key: string; login: string; name: string; locks: Lock[] }
+
+type PanelRow =
+  | { type: 'owner'; group: OwnerGroup }
+  | { type: 'lock'; lock: Lock; first: boolean; last: boolean }
+
+const NO_STEPS: OperationStep[] = []
+const bulkRowKey = (index: number) => index
 
 function timeAgoStr(iso: string): string {
   const s = (Date.now() - new Date(iso).getTime()) / 1000
@@ -41,11 +51,14 @@ function initials(name: string): string {
 }
 
 export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }: LockedFilesPanelProps) {
-  const { locks, loadLocks, unlockFile, unlockFiles, error } = useLockStore()
+  const locks       = useLockStore(s => s.locks)
+  const loadLocks   = useLockStore(s => s.loadLocks)
+  const unlockFile  = useLockStore(s => s.unlockFile)
+  const unlockFiles = useLockStore(s => s.unlockFiles)
+  const error       = useLockStore(s => s.error)
   const { accounts, currentAccountId } = useAuthStore()
   const isAdmin = useAuthStore(s => s.isAdmin(repoPath))
   const dialog  = useDialogStore()
-  const op = useOperationStore()
 
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null
 
@@ -56,6 +69,14 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
   const [expandedOwners, setExpandedOwners] = useState<Set<string>>(new Set())
   const [selectedLockIds, setSelectedLockIds] = useState<Set<string>>(new Set())
   const [bulkUnlock, setBulkUnlock] = useState<{ repoPath: string; paths: string[]; result?: BulkUnlockResult } | null>(null)
+  // Follow per-file steps only while this panel's own batch is running.
+  const steps = useOperationStore(s => bulkUnlock && !bulkUnlock.result ? s.steps : NO_STEPS)
+  const stepById = useMemo(() => new Map(steps.map(step => [step.id, step])), [steps])
+  const completedSteps = steps.filter(step => step.id.startsWith('unlock-batch-file-') && (step.status === 'done' || step.status === 'error')).length
+  const bulkResult = useMemo(() => bulkUnlock?.result && {
+    failures: new Map(bulkUnlock.result.failed.map(item => [item.filePath, item.error])),
+    unlocked: new Set(bulkUnlock.result.unlocked),
+  }, [bulkUnlock])
   const lastSelectedIdRef = useRef<string | null>(null)
 
   const myLocks = useMemo(
@@ -104,22 +125,37 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
 
   // Group team locks by owner
   const ownerGroups = useMemo(() => {
-    const groups: { key: string; login: string; name: string; locks: typeof teamLocks }[] = []
+    const groups: OwnerGroup[] = []
     if (tab !== 'team') return groups
-    const seen = new Map<string, typeof groups[0]>()
+    const seen = new Map<string, OwnerGroup>()
     for (const l of filtered) {
       // Predicted-PR rows group per PR, not under one shared "ghost" owner.
       const key = l.prOverlay ? `pr:${l.prOverlay.number}` : l.owner.login.toLowerCase()
       if (!seen.has(key)) {
         const name = l.prOverlay ? `${l.owner.name} · PR #${l.prOverlay.number}` : l.owner.name
-        const group = { key, login: l.owner.login, name, locks: [] as typeof teamLocks }
+        const group = { key, login: l.owner.login, name, locks: [] as Lock[] }
         seen.set(key, group)
         groups.push(group)
       }
       seen.get(key)!.locks.push(l)
     }
     return groups
-  }, [tab, filtered, teamLocks])
+  }, [tab, filtered])
+
+  const rows = useMemo<PanelRow[]>(() => {
+    if (tab === 'mine') return filtered.map(lock => ({ type: 'lock', lock, first: false, last: false }))
+    const list: PanelRow[] = []
+    for (const group of ownerGroups) {
+      list.push({ type: 'owner', group })
+      if (!expandedOwners.has(group.key)) continue
+      group.locks.forEach((lock, index) => list.push({ type: 'lock', lock, first: index === 0, last: index === group.locks.length - 1 }))
+    }
+    return list
+  }, [tab, filtered, ownerGroups, expandedOwners])
+  const rowKeyAt = useCallback((index: number) => {
+    const row = rows[index]
+    return row.type === 'owner' ? `owner:${row.group.key}` : `lock:${row.lock.id}`
+  }, [rows])
 
   const visibleSelectableLocks = useMemo(() => tab === 'mine' ? selectableLocks
     : ownerGroups.filter(group => expandedOwners.has(group.key))
@@ -144,12 +180,15 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     })
   }
 
-  const getGroupSelectionState = (locksInGroup: Lock[]) => {
-    const eligible = locksInGroup.filter(lock => selectableLockIds.has(lock.id)).map(lock => lock.id)
-    if (eligible.length === 0) return { checked: false, indeterminate: false, disabled: true }
-    const selected = eligible.filter(id => selectedLockIds.has(id)).length
-    return { checked: selected === eligible.length, indeterminate: selected > 0 && selected < eligible.length, disabled: false }
-  }
+  const groupSelections = useMemo(() => new Map(ownerGroups.map(group => {
+    const eligible = group.locks.filter(lock => selectableLockIds.has(lock.id))
+    const selected = eligible.filter(lock => selectedLockIds.has(lock.id)).length
+    return [group.key, {
+      checked: eligible.length > 0 && selected === eligible.length,
+      indeterminate: selected > 0 && selected < eligible.length,
+      disabled: eligible.length === 0,
+    }]
+  })), [ownerGroups, selectableLockIds, selectedLockIds])
 
   const toggleOwner = (login: string) => {
     setExpandedOwners(prev => {
@@ -208,18 +247,19 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     setUnlocking('__bulk__')
     setBulkUnlock({ repoPath, paths: selectedLocks.map(lock => lock.path) })
     try {
-      op.start(`Unlocking ${selectedLocks.length} file${selectedLocks.length === 1 ? '' : 's'}`)
+      useOperationStore.getState().start(`Unlocking ${selectedLocks.length} file${selectedLocks.length === 1 ? '' : 's'}`)
       const result = await unlockFiles(repoPath, selectedLocks.map(lock => {
         const force = !isGitHubLockOwner(lock, currentLogin)
         return { filePath: lock.path, force, lockId: lock.id }
       }))
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result } : state)
-      setSelectedLockIds(new Set(selectedLocks.filter(lock => result.failed.some(item => item.filePath === lock.path)).map(lock => lock.id)))
+      const failed = new Set(result.failed.map(item => item.filePath))
+      setSelectedLockIds(new Set(selectedLocks.filter(lock => failed.has(lock.path)).map(lock => lock.id)))
     } catch (e) {
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result: { unlocked: [], failed: state.paths.map(filePath => ({ filePath, error: String(e) })) } } : state)
       await dialog.alert({ title: 'Error', message: String(e) })
     } finally {
-      op.finish()
+      useOperationStore.getState().finish()
       setUnlocking(null)
     }
   }
@@ -235,15 +275,16 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     setUnlocking('__bulk__')
     setBulkUnlock({ repoPath, paths: myLocks.map(lock => lock.path) })
     try {
-      op.start(`Unlocking ${myLocks.length} file${myLocks.length === 1 ? '' : 's'}`)
+      useOperationStore.getState().start(`Unlocking ${myLocks.length} file${myLocks.length === 1 ? '' : 's'}`)
       const result = await unlockFiles(repoPath, myLocks.map(lock => ({ filePath: lock.path, lockId: lock.id })))
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result } : state)
-      setSelectedLockIds(new Set(myLocks.filter(lock => result.failed.some(item => item.filePath === lock.path)).map(lock => lock.id)))
+      const failed = new Set(result.failed.map(item => item.filePath))
+      setSelectedLockIds(new Set(myLocks.filter(lock => failed.has(lock.path)).map(lock => lock.id)))
     } catch (e) {
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result: { unlocked: [], failed: state.paths.map(filePath => ({ filePath, error: String(e) })) } } : state)
       await dialog.alert({ title: 'Error', message: String(e) })
     } finally {
-      op.finish()
+      useOperationStore.getState().finish()
       setUnlocking(null)
     }
   }
@@ -262,6 +303,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     }
     setUnlocking(lock.path)
     try {
+      const op = useOperationStore.getState()
       op.start('Unlocking file')
       op.updateStep({ id: `unlock-${lock.id}`, label: 'Unlocking file', status: 'running', detail: lock.path, progress: 25 })
       await unlockFile(repoPath, lock.path, force, lock.id)
@@ -269,7 +311,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     } catch (e) {
       await dialog.alert({ title: 'Error', message: String(e) })
     } finally {
-      op.finish()
+      useOperationStore.getState().finish()
       setUnlocking(null)
     }
   }
@@ -435,22 +477,23 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
           <div role="status" style={{ fontSize: 12, color: '#dde1f0' }}>
             {bulkUnlock.result
               ? `${bulkUnlock.result.unlocked.length} unlocked · ${bulkUnlock.result.failed.length} failed`
-              : `${op.steps.filter(step => step.id.startsWith('unlock-batch-file-') && (step.status === 'done' || step.status === 'error')).length} / ${bulkUnlock.paths.length} completed`}
+              : `${completedSteps} / ${bulkUnlock.paths.length} completed`}
           </div>
           {bulkUnlock.result?.refreshError && <div role="alert">{bulkUnlock.result.refreshError}</div>}
-          <div style={{ maxHeight: 180, overflowY: 'auto', marginTop: 8 }}>
-            {bulkUnlock.paths.map((filePath, index) => {
-              const failure = bulkUnlock.result?.failed.find(item => item.filePath === filePath)
-              const step = op.steps.find(item => item.id === `unlock-batch-file-${index}`)
-              const status = bulkUnlock.result
-                ? failure ? 'Failed' : bulkUnlock.result.unlocked.includes(filePath) ? 'Unlocked' : 'Skipped'
+          <VirtualRows count={bulkUnlock.paths.length} getKey={bulkRowKey} measure size={16} gap={6} paddingStart={6} style={{ maxHeight: 180, marginTop: 8 }}>
+            {index => {
+              const filePath = bulkUnlock.paths[index]
+              const failure = bulkResult?.failures.get(filePath)
+              const step = stepById.get(`unlock-batch-file-${index}`)
+              const status = bulkResult
+                ? failure !== undefined ? 'Failed' : bulkResult.unlocked.has(filePath) ? 'Unlocked' : 'Skipped'
                 : step?.status === 'done' ? 'Unlocked' : step?.status === 'error' ? 'Failed' : step?.status === 'running' ? 'Unlocking…' : 'Queued'
-              return <div key={`${index}-${filePath}`} style={{ fontSize: 11, marginTop: 6, overflowWrap: 'anywhere', color: status === 'Failed' ? '#e8622f' : '#9aa3b7' }}>
+              return <div style={{ fontSize: 11, overflowWrap: 'anywhere', color: status === 'Failed' ? '#e8622f' : '#9aa3b7' }}>
                 <span>{filePath} — {status}</span>
-                {(failure || step?.status === 'error') && <div>{failure?.error ?? step?.detail}</div>}
+                {(failure !== undefined || step?.status === 'error') && <div>{failure ?? step?.detail}</div>}
               </div>
-            })}
-          </div>
+            }}
+          </VirtualRows>
           {bulkUnlock.result && <ActionBtn size="sm" onClick={() => setBulkUnlock(null)}>Dismiss results</ActionBtn>}
         </section>
       )}
@@ -472,18 +515,106 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
       <div style={{ margin: '14px 24px 0', height: 1, background: '#1a2030', flexShrink: 0 }} />
 
       {/* ── Lock list ── */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '8px 24px 24px' }} onClick={clearContextMenu}>
-        {filtered.length === 0 ? (
+      {filtered.length === 0 ? (
+        <div style={{ flex: 1, overflowY: 'auto', padding: '8px 24px 24px' }} onClick={clearContextMenu}>
           <EmptyState
             tab={tab}
             hasSearch={!!search.trim()}
             onClearSearch={() => setSearch('')}
           />
-        ) : tab === 'mine' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} onContextMenu={e => { e.preventDefault(); if (selectedLocks.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY }) }}>
-            {filtered.map((lock) => (
+        </div>
+      ) : (
+        /* Only rows near the viewport are rendered; selection and expansion live above. */
+        <VirtualRows
+          key={tab} count={rows.length} getKey={rowKeyAt} measure size={index => rows[index].type === 'owner' ? 62 : 55}
+          gap={tab === 'mine' ? 6 : 0} paddingStart={8} paddingEnd={24}
+          style={{ flex: 1, minHeight: 0, padding: '0 24px' }}
+          onClick={clearContextMenu}
+          onContextMenu={e => { e.preventDefault(); if (selectedLocks.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY }) }}
+        >
+          {index => {
+            const row = rows[index]
+            if (row.type === 'owner') {
+              const { group } = row
+              const isCollapsed = !expandedOwners.has(group.key)
+              const color = authorColor(group.name)
+              const selection = groupSelections.get(group.key)!
+              return (
+                <div style={{ paddingTop: index === 0 ? 0 : 10 }}>
+                <div style={{
+                  border: '1px solid #1a2030', borderBottomWidth: isCollapsed ? 1 : 0,
+                  borderRadius: isCollapsed ? 10 : '10px 10px 0 0', overflow: 'hidden',
+                }}>
+                {/* Owner header */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => toggleOwner(group.key)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      toggleOwner(group.key)
+                    }
+                  }}
+                  style={{
+                    width: '100%', display: 'flex', alignItems: 'center', gap: 10,
+                    padding: '10px 14px',
+                    background: '#131720', border: 'none', cursor: 'pointer',
+                    borderBottom: isCollapsed ? 'none' : '1px solid #1a2030',
+                    transition: 'background 0.1s',
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.background = '#192030' }}
+                  onMouseLeave={e => { e.currentTarget.style.background = '#131720' }}
+                >
+                  {/* Avatar */}
+                  <AppCheckbox
+                    checked={selection.checked}
+                    indeterminate={selection.indeterminate}
+                    disabled={selection.disabled}
+                    onChange={checked => selectAllInGroup(group.locks, checked)}
+                  />
+                  <div style={{
+                    width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
+                    background: `${color}18`, border: `1.5px solid ${color}44`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, fontWeight: 700, color,
+                  }}>
+                    {initials(group.name)}
+                  </div>
+                  <div style={{ flex: 1, textAlign: 'left', minWidth: 0 }}>
+                    <div style={{
+                      fontFamily: 'var(--lg-font-ui)', fontSize: 12.5, fontWeight: 600,
+                      color: '#c8d0e8',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>{group.name}</div>
+                    <div style={{
+                      fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057',
+                    }}>{group.login}</div>
+                  </div>
+                  <span style={{
+                    fontFamily: 'var(--lg-font-mono)', fontSize: 10,
+                    background: `${color}18`, color,
+                    border: `1px solid ${color}33`, borderRadius: 6,
+                    padding: '2px 7px', flexShrink: 0,
+                  }}>{group.locks.length}</span>
+                  <svg
+                    width="10" height="10" viewBox="0 0 10 10" fill="none"
+                    style={{
+                      color: '#4e5870', flexShrink: 0,
+                      transform: isCollapsed ? 'rotate(-90deg)' : 'none',
+                      transition: 'transform 0.15s ease',
+                    }}
+                  >
+                    <path d="M2 3.5l3 3 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
+                </div>
+                </div>
+              )
+            }
+            const { lock } = row
+            const lockRow = (
               <LockRow
-                key={lock.id}
                 onContextMenu={e => { graphMenu.onContextMenu(e, lock.path); clearContextMenu() }}
                 lock={lock}
                 repoPath={repoPath}
@@ -493,120 +624,24 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                 selected={selectedLockIds.has(lock.id)}
                 onUnlock={doUnlock}
                 disableActions={isAnyUnlocking}
-                onSelect={(mods) => {
-                  const index = selectableLocks.findIndex(item => item.id === lock.id)
-                  if (index >= 0) toggleLockSelection(lock, mods)
-                }}
+                onSelect={(mods) => { if (selectableLockIds.has(lock.id)) toggleLockSelection(lock, mods) }}
                 onCopyPath={doCopyPath}
                 onShowInExplorer={doShowInExplorer}
               />
-            ))}
-          </div>
-        ) : (
-          /* Team tab — grouped by owner */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} onContextMenu={e => { e.preventDefault(); if (selectedLocks.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY }) }}>
-            {ownerGroups.map(group => {
-              const isCollapsed = !expandedOwners.has(group.key)
-              const color = authorColor(group.name)
-              return (
-                <div key={group.key} style={{
-                  border: '1px solid #1a2030', borderRadius: 10, overflow: 'hidden',
-                }}>
-                  {/* Owner header */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => toggleOwner(group.key)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        toggleOwner(group.key)
-                      }
-                    }}
-                    style={{
-                      width: '100%', display: 'flex', alignItems: 'center', gap: 10,
-                      padding: '10px 14px',
-                      background: '#131720', border: 'none', cursor: 'pointer',
-                      borderBottom: isCollapsed ? 'none' : '1px solid #1a2030',
-                      transition: 'background 0.1s',
-                    }}
-                    onMouseEnter={e => { e.currentTarget.style.background = '#192030' }}
-                    onMouseLeave={e => { e.currentTarget.style.background = '#131720' }}
-                  >
-                    {/* Avatar */}
-                    <AppCheckbox
-                      checked={getGroupSelectionState(group.locks).checked}
-                      indeterminate={getGroupSelectionState(group.locks).indeterminate}
-                      disabled={getGroupSelectionState(group.locks).disabled}
-                      onChange={checked => selectAllInGroup(group.locks, checked)}
-                    />
-                    <div style={{
-                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                      background: `${color}18`, border: `1.5px solid ${color}44`,
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, fontWeight: 700, color,
-                    }}>
-                      {initials(group.name)}
-                    </div>
-                    <div style={{ flex: 1, textAlign: 'left', minWidth: 0 }}>
-                      <div style={{
-                        fontFamily: 'var(--lg-font-ui)', fontSize: 12.5, fontWeight: 600,
-                        color: '#c8d0e8',
-                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                      }}>{group.name}</div>
-                      <div style={{
-                        fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057',
-                      }}>{group.login}</div>
-                    </div>
-                    <span style={{
-                      fontFamily: 'var(--lg-font-mono)', fontSize: 10,
-                      background: `${color}18`, color,
-                      border: `1px solid ${color}33`, borderRadius: 6,
-                      padding: '2px 7px', flexShrink: 0,
-                    }}>{group.locks.length}</span>
-                    <svg
-                      width="10" height="10" viewBox="0 0 10 10" fill="none"
-                      style={{
-                        color: '#4e5870', flexShrink: 0,
-                        transform: isCollapsed ? 'rotate(-90deg)' : 'none',
-                        transition: 'transform 0.15s ease',
-                      }}
-                    >
-                      <path d="M2 3.5l3 3 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </div>
-
-                  {/* Files */}
-                  {!isCollapsed && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1, padding: '6px 8px 8px' }}>
-                      {group.locks.map(lock => (
-                        <LockRow
-                          key={lock.id}
-                          onContextMenu={e => { graphMenu.onContextMenu(e, lock.path); clearContextMenu() }}
-                          lock={lock}
-                          repoPath={repoPath}
-                          currentLogin={currentLogin}
-                          isAdmin={isAdmin}
-                          unlocking={unlocking}
-                          selected={selectedLockIds.has(lock.id)}
-                          onUnlock={doUnlock}
-                          disableActions={isAnyUnlocking}
-                          onSelect={(mods) => {
-                            const index = selectableLocks.findIndex(item => item.id === lock.id)
-                            if (index >= 0) toggleLockSelection(lock, mods)
-                          }}
-                          onCopyPath={doCopyPath}
-                          onShowInExplorer={doShowInExplorer}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
+            )
+            if (tab === 'mine') return lockRow
+            return (
+              <div style={{
+                padding: `${row.first ? 6 : 1}px 8px ${row.last ? 8 : 0}px`,
+                border: '1px solid #1a2030', borderTopWidth: 0, borderBottomWidth: row.last ? 1 : 0,
+                borderRadius: row.last ? '0 0 10px 10px' : 0,
+              }}>
+                {lockRow}
+              </div>
+            )
+          }}
+        </VirtualRows>
+      )}
 
       {graphMenu.menu}
       {ctxMenu && selectedLocks.length > 0 && (

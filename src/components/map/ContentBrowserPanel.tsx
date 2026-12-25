@@ -127,7 +127,8 @@ function ContextMenu({ menu, repoPath, locks, currentUserName, onClose, onHistor
   onHistory: (filePath: string) => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
-  const { lockFile, unlockFile } = useLockStore()
+  const lockFile = useLockStore(s => s.lockFile)
+  const unlockFile = useLockStore(s => s.unlockFile)
 
   const normPath = menu.filePath.replace(/\\/g, '/')
   const lock = locks.find(l => l.path.replace(/\\/g, '/') === normPath)
@@ -329,7 +330,7 @@ export function ContentBrowserPanel({ repoPath }: ContentBrowserPanelProps) {
   const [blameLoading, setBlameLoading] = useState(false)
   const [remoteUrl, setRemoteUrl] = useState<string | null>(null)
 
-  const { locks }           = useLockStore()
+  const locks = useLockStore(s => s.locks)
   const { accounts, currentAccountId } = useAuthStore()
   const currentUserName     = accounts.find(a => a.userId === currentAccountId)?.login ?? null
 

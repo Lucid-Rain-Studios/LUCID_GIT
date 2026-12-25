@@ -7,6 +7,7 @@ import { useDialogStore } from '@/stores/dialogStore'
 import { routeConflictToResolver } from '@/stores/conflictStore'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
+import { VirtualRows } from '@/components/ui/VirtualRows'
 import { TextDiff } from '@/components/diff/TextDiff'
 import { BlueprintAssetPanel } from '@/components/shared/FileDetailsSidePanel'
 import { isUnrealPackage } from '@/lib/unrealAssetReview'
@@ -51,6 +52,7 @@ export function StashPanel({ repoPath }: StashPanelProps) {
     () => fileStatus.filter(f => f.workingStatus !== '?'),
     [fileStatus],
   )
+  const stashableKey = useCallback((index: number) => `${stashableFiles[index].staged ? 's' : 'u'}:${stashableFiles[index].path}`, [stashableFiles])
 
   const load = useCallback(async () => {
     if (activeRepo.current !== repoPath) return
@@ -168,14 +170,16 @@ export function StashPanel({ repoPath }: StashPanelProps) {
 
         {pickerOpen && (
           <div className="border border-lg-border rounded bg-lg-bg-primary">
-            <div className="max-h-40 overflow-y-auto">
-              {stashableFiles.length === 0 ? (
-                <div className="px-2 py-3 text-[10px] font-mono text-lg-text-secondary text-center">
-                  No tracked changes to stash
-                </div>
-              ) : stashableFiles.map(f => (
+            {stashableFiles.length === 0 ? (
+              <div className="px-2 py-3 text-[10px] font-mono text-lg-text-secondary text-center">
+                No tracked changes to stash
+              </div>
+            ) : (
+            <VirtualRows count={stashableFiles.length} getKey={stashableKey} size={28} measure className="max-h-40">
+              {index => {
+                const f = stashableFiles[index]
+                return (
                 <label
-                  key={f.path}
                   className="flex items-center gap-2 px-2 py-1.5 hover:bg-lg-bg-elevated cursor-pointer"
                 >
                   <AppCheckbox
@@ -187,8 +191,10 @@ export function StashPanel({ repoPath }: StashPanelProps) {
                     {f.path}
                   </span>
                 </label>
-              ))}
-            </div>
+                )
+              }}
+            </VirtualRows>
+            )}
             <div className="flex items-center gap-1.5 p-1.5 border-t border-lg-border">
               <span className="text-[10px] font-mono text-lg-text-secondary flex-1">
                 {picked.size} of {stashableFiles.length} selected
@@ -312,6 +318,7 @@ function StashDiffOverlay({
   const [filesError, setFilesError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const modal = useDialogOverlayDismiss(onClose, true, 'Stash changes')
+  const fileKey = useCallback((index: number) => files[index].path, [files])
   const file = files.find(item => item.path === selected)
   const stashFileHash = (file?.untracked ? entry.untrackedHash : undefined) ?? entry.hash
   const leftRef = file?.status === 'A' ? 'ABSENT' : entry.baseHash
@@ -367,23 +374,13 @@ function StashDiffOverlay({
         {/* Body */}
         <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
           {/* File list */}
-          <div style={{
-            width: 260, borderRight: '1px solid var(--lg-border)',
-            overflowY: 'auto', flexShrink: 0,
-          }}>
-            {filesLoading ? (
-              <div style={{ padding: 16, fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)' }}>
-                Loading files…
-              </div>
-            ) : files.length === 0 ? (
-              <div style={{ padding: 16, fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)' }}>
-                {filesError ?? 'No files in stash'}
-              </div>
-            ) : files.map(f => {
+          {!filesLoading && files.length > 0 ? (
+          <VirtualRows count={files.length} getKey={fileKey} size={29} measure style={{ width: 260, borderRight: '1px solid var(--lg-border)', overflowX: 'hidden', flexShrink: 0 }}>
+            {index => {
+              const f = files[index]
               const isSel = selected === f.path
               return (
                 <button
-                  key={f.path}
                   onClick={() => setSelected(f.path)}
                   style={{
                     width: '100%', textAlign: 'left',
@@ -405,8 +402,24 @@ function StashDiffOverlay({
                   </span>
                 </button>
               )
-            })}
+            }}
+          </VirtualRows>
+          ) : (
+          <div style={{
+            width: 260, borderRight: '1px solid var(--lg-border)',
+            overflowY: 'auto', flexShrink: 0,
+          }}>
+            {filesLoading ? (
+              <div style={{ padding: 16, fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)' }}>
+                Loading files…
+              </div>
+            ) : (
+              <div style={{ padding: 16, fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: 'var(--lg-text-secondary)' }}>
+                {filesError ?? 'No files in stash'}
+              </div>
+            )}
           </div>
+          )}
 
           {/* Diff */}
           <div style={{ flex: 1, minWidth: 0, display: 'flex', position: 'relative', overflow: 'hidden' }}>

@@ -58,7 +58,19 @@ function parseGitHubSlug(url: string): string | null {
 
 export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflict, onPushBlockedByLocks, onOpenIndexRecovery }: TopBarProps) {
   const panelPollMs = usePerformanceStore(s => s.settings.panelPollSeconds) * 1000
-  const { repoPath, currentBranch, refreshStatus, loadBranches, recentRepos, openRepo, removeRecentRepo, clearRepo, branches, checkout, fileStatus, syncTick, bumpSyncTick } = useRepoStore()
+  const repoPath = useRepoStore(s => s.repoPath)
+  const currentBranch = useRepoStore(s => s.currentBranch)
+  const refreshStatus = useRepoStore(s => s.refreshStatus)
+  const loadBranches = useRepoStore(s => s.loadBranches)
+  const recentRepos = useRepoStore(s => s.recentRepos)
+  const openRepo = useRepoStore(s => s.openRepo)
+  const removeRecentRepo = useRepoStore(s => s.removeRecentRepo)
+  const clearRepo = useRepoStore(s => s.clearRepo)
+  const branches = useRepoStore(s => s.branches)
+  const checkout = useRepoStore(s => s.checkout)
+  const fileStatus = useRepoStore(s => s.fileStatus)
+  const syncTick = useRepoStore(s => s.syncTick)
+  const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
   const { accounts, currentAccountId, permissionErrors, fetchRepoPermission, viewAsRole, setViewAsRole } = useAuthStore()
   const opRun   = useOperationStore(s => s.run)
   const pushErr = useErrorStore(s => s.pushRaw)

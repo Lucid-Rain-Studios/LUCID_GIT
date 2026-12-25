@@ -26,6 +26,23 @@ const OPERATION_DESKTOP_NOTIFY_MIN_MS = 5_000
 let autoFinishTimer: ReturnType<typeof setTimeout> | null = null
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 
+// A batch unlock reports several steps for every file. Publishing each one
+// re-rendered every progress view thousands of times, so running batch steps
+// are collected and published together at most this often.
+const BATCH_PUBLISH_MS = 100
+const pendingSteps = new Map<string, OperationStep>()
+let publishTimer: ReturnType<typeof setTimeout> | null = null
+let lastPublishAt: number | null = null
+
+const isFileStep = (step: OperationStep) => step.id.startsWith('unlock-batch-file-')
+const canCoalesce = (step: OperationStep) => isFileStep(step) || (step.id === 'unlock-batch' && step.status === 'running')
+
+function dropPending(): void {
+  if (publishTimer) clearTimeout(publishTimer)
+  publishTimer = null
+  pendingSteps.clear()
+}
+
 function weightedProgress(operationLabel: string, step: OperationStep): number | undefined {
   const p = Math.max(0, Math.min(100, step.progress ?? 0))
   const id = step.id
@@ -75,15 +92,46 @@ function maybeNotifyOperationComplete(label: string, durationMs: number, error: 
   }).catch(() => {})
 }
 
-// Per-file batch steps carry no totals. They stay in `steps` for file lists, but
-// the headline keeps the batch count and borrows only the current file name.
-function headlineStep(steps: OperationStep[], step: OperationStep): OperationStep {
-  if (!step.id.startsWith('unlock-batch-file-')) return step
-  const batch = steps.find(item => item.id === 'unlock-batch')
-  return batch ? { ...batch, detail: step.detail } : step
+// Apply updates in arrival order with one copy of `steps` for the whole group.
+function applySteps(state: OperationState, incoming: Iterable<OperationStep>): Partial<OperationState> {
+  let batch = state.steps.find(item => item.id === 'unlock-batch')
+  // An implicit operation must not inherit the last operation's peak.
+  let peak = state.isRunning ? state.maxProgress : 0
+  let latestStep = state.latestStep
+  const updated = new Map<string, OperationStep>()
+  for (const step of incoming) {
+    // Per-file batch steps carry no totals. They stay in `steps` for file lists, but
+    // the headline keeps the batch count and borrows only the current file name.
+    const headline = isFileStep(step) && batch ? { ...batch, detail: step.detail } : step
+    const calculated = weightedProgress(state.label, headline)
+    const overallProgress = calculated === undefined ? undefined : Math.max(peak, Math.min(100, calculated))
+    peak = overallProgress ?? peak
+    const enriched = { ...step, overallProgress }
+    if (step.id === 'unlock-batch') batch = enriched
+    latestStep = headline === step ? enriched : { ...headline, overallProgress }
+    updated.delete(step.id)
+    updated.set(step.id, enriched)
+  }
+  return {
+    steps: [...state.steps.filter(item => !updated.has(item.id)), ...updated.values()],
+    latestStep,
+    isRunning: true,
+    autoStarted: state.autoStarted || !state.isRunning,
+    startedAt: state.startedAt ?? Date.now(),
+    latestStepAt: Date.now(),
+    maxProgress: peak,
+  }
 }
 
-export const useOperationStore = create<OperationState>((set, get) => ({
+export const useOperationStore = create<OperationState>((set, get) => {
+  const publish = (...extra: OperationStep[]) => {
+    const steps = [...pendingSteps.values(), ...extra]
+    dropPending()
+    lastPublishAt = Date.now()
+    if (steps.length > 0) set(state => applySteps(state, steps))
+  }
+
+  return {
   isRunning: false,
   label: '',
   steps: [],
@@ -99,32 +147,28 @@ export const useOperationStore = create<OperationState>((set, get) => ({
     if (feedbackTimer) clearTimeout(feedbackTimer)
     autoFinishTimer = null
     feedbackTimer = null
+    dropPending()
+    lastPublishAt = null
     set({ isRunning: true, label, steps: [], latestStep: null, autoStarted: false, startedAt: Date.now(), latestStepAt: null, maxProgress: 0, feedback: null })
   },
 
   updateStep: (step) => {
-    set((state) => {
-      const headline = headlineStep(state.steps, step)
-      const calculated = weightedProgress(state.label, headline)
-      // An implicit operation must not inherit the last operation's peak.
-      const peak = state.isRunning ? state.maxProgress : 0
-      const overallProgress = calculated === undefined ? undefined : Math.max(peak, Math.min(100, calculated))
-      const enriched = { ...step, overallProgress }
-      return {
-      steps: [...state.steps.filter((s) => s.id !== step.id), enriched],
-      latestStep: headline === step ? enriched : { ...headline, overallProgress },
-      isRunning: true,
-      autoStarted: state.autoStarted || !state.isRunning,
-      startedAt: state.startedAt ?? Date.now(),
-      latestStepAt: Date.now(),
-      maxProgress: overallProgress ?? peak,
-      }
-    })
+    if (canCoalesce(step)) {
+      pendingSteps.delete(step.id)
+      pendingSteps.set(step.id, step)
+      const wait = lastPublishAt === null || !get().isRunning ? 0 : lastPublishAt + BATCH_PUBLISH_MS - Date.now()
+      if (wait <= 0) publish()
+      else publishTimer ??= setTimeout(() => publish(), wait)
+      return
+    }
+    // Collected steps arrived first, so they are applied first.
+    publish(step)
     // Lock actions can originate from lightweight context menus that do not
     // explicitly call operationStore.run(). Let their progress appear anyway,
     // then clear it shortly after the terminal update.
-    // One finished file does not end its batch; the batch step does.
-    if (!step.id.startsWith('unlock-batch-file-') && (step.status === 'done' || step.status === 'error') && get().autoStarted) {
+    // One finished file does not end its batch; the batch step does, and it
+    // never takes the collected path above.
+    if ((step.status === 'done' || step.status === 'error') && get().autoStarted) {
       if (autoFinishTimer) clearTimeout(autoFinishTimer)
       autoFinishTimer = setTimeout(() => get().finish(step.status === 'error' ? (step.detail ?? step.label) : undefined), 650)
     }
@@ -134,6 +178,8 @@ export const useOperationStore = create<OperationState>((set, get) => ({
     if (autoFinishTimer) clearTimeout(autoFinishTimer)
     if (feedbackTimer) clearTimeout(feedbackTimer)
     autoFinishTimer = null
+    // The last files of a batch must not stay "Unlocking…" in a list.
+    if (pendingSteps.size > 0) publish()
     const state = get()
     const effectiveError = error ?? (state.latestStep?.status === 'error' ? (state.latestStep.detail ?? state.latestStep.label) : undefined)
     const failed = effectiveError !== undefined
@@ -144,7 +190,7 @@ export const useOperationStore = create<OperationState>((set, get) => ({
     feedbackTimer = setTimeout(() => set({ feedback: null }), failed ? 10_000 : 2_000)
   },
 
-  reset: () => set({ isRunning: false, label: '', steps: [], latestStep: null, autoStarted: false, startedAt: null, latestStepAt: null, maxProgress: 0, feedback: null }),
+  reset: () => { dropPending(); lastPublishAt = null; set({ isRunning: false, label: '', steps: [], latestStep: null, autoStarted: false, startedAt: null, latestStepAt: null, maxProgress: 0, feedback: null }) },
 
   run: async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
     get().start(label)
@@ -166,4 +212,5 @@ export const useOperationStore = create<OperationState>((set, get) => ({
       ipc.forecastResume().catch(() => {})
     }
   },
-}))
+  }
+})
