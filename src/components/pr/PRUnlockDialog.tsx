@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect } from 'react'
 import { ipc } from '@/ipc'
 import { usePRUnlockStore } from '@/stores/prUnlockStore'
-import { useLockStore } from '@/stores/lockStore'
+import { useMergedFileUnlock } from '@/lib/useMergedFileUnlock'
+import { BatchUnlockProgress } from '@/components/locks/BatchUnlockProgress'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 import { FilePathText } from '@/components/ui/FilePathText'
@@ -12,17 +13,8 @@ import { FilePathText } from '@/components/ui/FilePathText'
 // locked so the user can keep working on them.
 export function PRUnlockDialog() {
   const { dialogOpen, target, repoPath, closeDialog, markResolved, refresh } = usePRUnlockStore()
-  const { unlockFile, locks } = useLockStore()
-
-  const [unlocking, setUnlocking] = useState<Set<string>>(new Set())
-  const [unlocked,  setUnlocked]  = useState<Set<string>>(new Set())
-
-  // Reset transient state whenever a different target is shown.
   const targetKey = target ? (target.kind === 'pr' ? `pr-${target.prNumber}` : 'main') : null
-  useEffect(() => {
-    setUnlocking(new Set())
-    setUnlocked(new Set())
-  }, [targetKey])
+  const { unlocking, batching, failure, isDone, unlockOne, unlockAll } = useMergedFileUnlock(repoPath, targetKey)
 
   // Close on Escape (does not mark resolved — reopen via the dashboard pill).
   useEffect(() => {
@@ -41,28 +33,17 @@ export function PRUnlockDialog() {
   const prNumber = isPr ? target.prNumber : null
   const htmlUrl  = isPr ? target.htmlUrl  : ''
 
-  // A file that's no longer in the live lock list was released elsewhere — treat
-  // it as already unlocked rather than offering a no-op button.
-  const liveLockedPaths = new Set(locks.map(l => l.path.replace(/\\/g, '/')))
-  const isStillLocked = (p: string) => liveLockedPaths.has(p.replace(/\\/g, '/'))
-
-  const isDone = (p: string) => unlocked.has(p) || !isStillLocked(p)
   const remaining = availableToUnlock.filter(p => !isDone(p))
   const allUnlocked = availableToUnlock.length > 0 && remaining.length === 0
 
   const handleUnlock = async (filePath: string) => {
-    if (unlocking.has(filePath) || isDone(filePath)) return
-    setUnlocking(prev => new Set([...prev, filePath]))
-    try {
-      await unlockFile(repoPath, filePath)
-      setUnlocked(prev => new Set([...prev, filePath]))
-      refresh(repoPath).catch(() => {})
-    } catch { /* surfaced via lock store error */ }
-    setUnlocking(prev => { const s = new Set(prev); s.delete(filePath); return s })
+    await unlockOne(filePath)
+    refresh(repoPath).catch(() => {})
   }
 
   const handleUnlockAll = async () => {
-    await Promise.allSettled(remaining.map(p => handleUnlock(p)))
+    await unlockAll(remaining)
+    refresh(repoPath).catch(() => {})
   }
 
   const handleDone = async () => {
@@ -134,6 +115,10 @@ export function PRUnlockDialog() {
           <SectionLabel color="#5fbf7f">
             Ready to unlock ({remaining.length})
           </SectionLabel>
+          {batching && <BatchUnlockProgress />}
+          {failure && !batching && (
+            <div role="alert" style={{ fontSize: 11.5, color: '#e8622f', lineHeight: 1.5, marginBottom: 8, overflowWrap: 'anywhere' }}>{failure}</div>
+          )}
           {availableToUnlock.length === 0 ? (
             <EmptyRow text="No merged files are currently locked by you." />
           ) : (
@@ -204,14 +189,17 @@ export function PRUnlockDialog() {
             {remaining.length > 0 && (
               <ActionBtn
                 onClick={handleUnlockAll}
+                disabled={batching}
                 color="#2dbd6e"
                 style={{ height: 32, paddingLeft: 16, paddingRight: 16, fontSize: 12.5, fontWeight: 600 }}
               >
-                Unlock all ({remaining.length})
+                {batching ? 'Unlocking…' : `Unlock all (${remaining.length})`}
               </ActionBtn>
             )}
             <ActionBtn
               onClick={handleDone}
+              disabled={batching}
+              title={batching ? 'Unlocking continues if you close this window' : undefined}
               color={allUnlocked || availableToUnlock.length === 0 ? '#a78bfa' : undefined}
               ghost={!(allUnlocked || availableToUnlock.length === 0)}
               style={{ height: 32, paddingLeft: 16, paddingRight: 16, fontSize: 12.5, fontWeight: 600 }}

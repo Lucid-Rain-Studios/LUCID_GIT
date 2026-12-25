@@ -90,3 +90,27 @@ test('foreground failure preserves the error, resumes polling and notifies an un
   }, 'resume'])
   expect(state()).toMatchObject({ isRunning: false, feedback: { kind: 'error', details: error.message } })
 })
+
+test('per-file batch steps keep the batch count and do not end an implicit batch early', () => {
+  const { state, timers } = setup()
+  state().start('Push')
+  state().updateStep({ id: 'write', progress: 100, status: 'done' })
+  state().finish()
+  timers.clear()
+  // The Dashboard starts a batch without run(); the last operation's peak must not carry over.
+  state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 26, current: 1, total: 4 })
+  expect(state().latestStep.overallProgress).toBeLessThan(100)
+  state().start('Unlocking 4 files')
+  state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 26, current: 1, total: 4 })
+  state().updateStep({ id: 'unlock-batch-file-1', label: 'Unlocking file', status: 'running', detail: 'b.uasset' })
+  expect(state().latestStep).toMatchObject({ id: 'unlock-batch', current: 1, total: 4, progress: 26, overallProgress: 26, detail: 'b.uasset' })
+  expect(state().steps.map(step => step.id)).toContain('unlock-batch-file-1')
+
+  state().reset()
+  timers.clear()
+  state().updateStep({ id: 'unlock-batch', label: 'Unlocking files', status: 'running', progress: 26, current: 1, total: 4 })
+  state().updateStep({ id: 'unlock-batch-file-1', label: 'File unlocked', status: 'done' })
+  expect(timers.size).toBe(0)
+  state().updateStep({ id: 'unlock-batch', label: 'Files unlocked', status: 'done', progress: 100, current: 4, total: 4 })
+  expect(timers.size).toBe(1)
+})

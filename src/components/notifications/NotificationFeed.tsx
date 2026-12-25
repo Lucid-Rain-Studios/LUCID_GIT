@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNotificationStore } from '@/stores/notificationStore'
-import { useLockStore } from '@/stores/lockStore'
+import { useMergedFileUnlock } from '@/lib/useMergedFileUnlock'
+import { BatchUnlockProgress } from '@/components/locks/BatchUnlockProgress'
 import { ipc, AppNotification } from '@/ipc'
 import { FilePathText } from '@/components/ui/FilePathText'
 
@@ -198,10 +199,8 @@ function PRMergedItem({
   notification: AppNotification
   onRead: () => void
 }) {
-  const { unlockFile, locks } = useLockStore()
   const requestResolve = useNotificationStore(s => s.requestResolve)
-  const [unlocking, setUnlocking] = useState<Set<string>>(new Set())
-  const [unlocked,  setUnlocked]  = useState<Set<string>>(new Set())
+  const { unlocking, unlocked, batching, failure, isDone, unlockOne, unlockAll } = useMergedFileUnlock(n.repoPath, n.id)
 
   const meta        = n.meta ?? {}
   const prNumber    = meta.prNumber as number | undefined
@@ -210,31 +209,9 @@ function PRMergedItem({
   const containsLocalChanges = (meta.containsLocalChanges as string[] | undefined) ?? []
   const availableToUnlock = (meta.availableToUnlock as string[] | undefined) ?? []
 
-  // Cross-reference the snapshot of files-locked-at-PR-merge-time against the
-  // live lock list. A file that's no longer in `locks` was unlocked elsewhere
-  // (different machine, teammate's session, manual lfs unlock) — treat it as
-  // already unlocked rather than offering a no-op Unlock button.
-  const liveLockedPaths = new Set(locks.map(l => l.path.replace(/\\/g, '/')))
-  const isStillLocked = (filePath: string): boolean =>
-    liveLockedPaths.has(filePath.replace(/\\/g, '/'))
-
-  const handleUnlock = async (filePath: string) => {
-    if (unlocking.has(filePath) || unlocked.has(filePath)) return
-    setUnlocking(prev => new Set([...prev, filePath]))
-    try {
-      await unlockFile(n.repoPath, filePath)
-      setUnlocked(prev => new Set([...prev, filePath]))
-    } catch {}
-    setUnlocking(prev => { const s = new Set(prev); s.delete(filePath); return s })
-  }
-
-  const handleUnlockAll = async () => {
-    // Skip files that are already unlocked locally or no longer locked at all.
-    const remaining = lockedFiles.filter(f => !unlocked.has(f) && isStillLocked(f))
-    await Promise.allSettled(remaining.map(f => handleUnlock(f)))
-  }
-
-  const stillLockedCount = lockedFiles.filter(f => !unlocked.has(f) && isStillLocked(f)).length
+  // isDone checks the live lock list, so a file unlocked elsewhere (different
+  // machine, teammate's session, manual lfs unlock) offers no Unlock button.
+  const stillLockedCount = lockedFiles.filter(f => !isDone(f)).length
   const allUnlocked = lockedFiles.length > 0 && stillLockedCount === 0
 
   return (
@@ -285,18 +262,21 @@ function PRMergedItem({
               </span>
               {stillLockedCount > 0 && (
                 <button
-                  onClick={e => { e.stopPropagation(); handleUnlockAll() }}
+                  onClick={e => { e.stopPropagation(); unlockAll(lockedFiles) }}
+                  disabled={batching}
                   className="text-[9px] font-mono text-lg-accent hover:text-lg-accent/80 transition-colors"
                 >
-                  Unlock all
+                  {batching ? 'Unlocking…' : 'Unlock all'}
                 </button>
               )}
             </div>
+            {batching && <div className="px-2.5 pt-2"><BatchUnlockProgress /></div>}
+            {failure && !batching && <div role="alert" className="px-2.5 py-1.5 text-[10px] text-lg-error break-words">{failure}</div>}
             {lockedFiles.map(filePath => {
               const isUnlockedHere = unlocked.has(filePath)
               const isUnlocking    = unlocking.has(filePath)
-              const alreadyUnlocked = !isUnlockedHere && !isStillLocked(filePath)
-              const isOpen          = !isUnlockedHere && !alreadyUnlocked
+              const isOpen          = !isDone(filePath)
+              const alreadyUnlocked = !isOpen && !isUnlockedHere
               return (
                 <div
                   key={filePath}
@@ -320,7 +300,7 @@ function PRMergedItem({
                     </span>
                   ) : isOpen ? (
                     <button
-                      onClick={e => { e.stopPropagation(); handleUnlock(filePath) }}
+                      onClick={e => { e.stopPropagation(); unlockOne(filePath) }}
                       disabled={isUnlocking}
                       className="shrink-0 text-[9px] font-mono px-1.5 py-0.5 rounded border border-lg-accent/40 text-lg-accent hover:bg-lg-accent/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                     >

@@ -75,6 +75,14 @@ function maybeNotifyOperationComplete(label: string, durationMs: number, error: 
   }).catch(() => {})
 }
 
+// Per-file batch steps carry no totals. They stay in `steps` for file lists, but
+// the headline keeps the batch count and borrows only the current file name.
+function headlineStep(steps: OperationStep[], step: OperationStep): OperationStep {
+  if (!step.id.startsWith('unlock-batch-file-')) return step
+  const batch = steps.find(item => item.id === 'unlock-batch')
+  return batch ? { ...batch, detail: step.detail } : step
+}
+
 export const useOperationStore = create<OperationState>((set, get) => ({
   isRunning: false,
   label: '',
@@ -96,23 +104,27 @@ export const useOperationStore = create<OperationState>((set, get) => ({
 
   updateStep: (step) => {
     set((state) => {
-      const calculated = weightedProgress(state.label, step)
-      const overallProgress = calculated === undefined ? undefined : Math.max(state.maxProgress, Math.min(100, calculated))
+      const headline = headlineStep(state.steps, step)
+      const calculated = weightedProgress(state.label, headline)
+      // An implicit operation must not inherit the last operation's peak.
+      const peak = state.isRunning ? state.maxProgress : 0
+      const overallProgress = calculated === undefined ? undefined : Math.max(peak, Math.min(100, calculated))
       const enriched = { ...step, overallProgress }
       return {
       steps: [...state.steps.filter((s) => s.id !== step.id), enriched],
-      latestStep: enriched,
+      latestStep: headline === step ? enriched : { ...headline, overallProgress },
       isRunning: true,
       autoStarted: state.autoStarted || !state.isRunning,
       startedAt: state.startedAt ?? Date.now(),
       latestStepAt: Date.now(),
-      maxProgress: overallProgress ?? state.maxProgress,
+      maxProgress: overallProgress ?? peak,
       }
     })
     // Lock actions can originate from lightweight context menus that do not
     // explicitly call operationStore.run(). Let their progress appear anyway,
     // then clear it shortly after the terminal update.
-    if ((step.status === 'done' || step.status === 'error') && get().autoStarted) {
+    // One finished file does not end its batch; the batch step does.
+    if (!step.id.startsWith('unlock-batch-file-') && (step.status === 'done' || step.status === 'error') && get().autoStarted) {
       if (autoFinishTimer) clearTimeout(autoFinishTimer)
       autoFinishTimer = setTimeout(() => get().finish(step.status === 'error' ? (step.detail ?? step.label) : undefined), 650)
     }
