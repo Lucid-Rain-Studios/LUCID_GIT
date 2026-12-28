@@ -630,7 +630,7 @@ export function AppShell() {
                   <div style={{ marginTop: 32, width: 340, textAlign: 'left' }}>
                     <div style={{
                       fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700,
-                      color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase',
+                      color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase',
                       marginBottom: 6,
                     }}>
                       Recent

@@ -582,7 +582,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
             <div style={{
               paddingLeft: 12, paddingRight: 12, paddingBottom: 6,
               fontFamily: 'var(--lg-font-ui)', fontSize: 9.5, fontWeight: 700,
-              color: '#344057', letterSpacing: '0.12em', textTransform: 'uppercase',
+              color: '#7b8499', letterSpacing: '0.12em', textTransform: 'uppercase',
               borderBottom: '1px solid #202838', marginBottom: 4,
             }}>
               {group.label}
@@ -629,7 +629,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
                   display: 'flex', alignItems: 'center', gap: 6,
                   width: '100%', padding: '4px 12px',
                   background: 'transparent', border: 'none', cursor: 'pointer',
-                  color: '#344057', fontFamily: 'var(--lg-font-ui)', fontSize: 11,
+                  color: '#7b8499', fontFamily: 'var(--lg-font-ui)', fontSize: 11,
                   transition: 'color 0.1s',
                 }}
                 onMouseEnter={e => { e.currentTarget.style.color = '#5a6880' }}
@@ -660,7 +660,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
           <div style={{
             paddingLeft: 12, paddingRight: 12, paddingBottom: 6,
             fontFamily: 'var(--lg-font-ui)', fontSize: 9.5, fontWeight: 700,
-            color: '#344057', letterSpacing: '0.12em', textTransform: 'uppercase',
+            color: '#7b8499', letterSpacing: '0.12em', textTransform: 'uppercase',
             borderBottom: '1px solid #202838', marginBottom: 4,
           }}>
             Open Terminal In
@@ -710,7 +710,7 @@ export function Sidebar({ active, onChange, collapsed, onToggle, width, onWidthC
           <div style={{
             borderTop: '1px solid #202838', marginTop: 4, paddingTop: 5,
             paddingLeft: 12, paddingRight: 12,
-            fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#344057',
+            fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499',
           }}>
             Your pick becomes the default.
           </div>

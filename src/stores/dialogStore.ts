@@ -50,9 +50,10 @@ export const useDialogStore = create<DialogStore>((set, get) => ({
     set({ pending: { kind: 'prompt', opts, resolve } })
   }),
 
+  // Callers pass String(error); the "Error: " in front tells the reader nothing.
   alert: (opts) => new Promise(resolve => {
     if (get().pending) { resolve(); return }
-    set({ pending: { kind: 'alert', opts, resolve } })
+    set({ pending: { kind: 'alert', opts: { ...opts, message: opts.message.replace(/^(?:Error:\s*)+/, '') }, resolve } })
   }),
 
   settle: (value) => {

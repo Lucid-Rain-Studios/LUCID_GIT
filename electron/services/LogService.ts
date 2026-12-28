@@ -395,7 +395,7 @@ class LogService {
     if (/PERMISSION_DENIED.*Admin|Admin access required/i.test(combined))
       return 'Some operations require Admin role in Lucid Git. Ask your repository admin to grant you elevated permissions.'
 
-    if (/timed? ?out|Could not resolve host|SSL_connect/i.test(combined))
+    if (/(?<!\bgit:[\w-]+ )timed? ?out(?! waiting for repository)|Could not resolve host|SSL_connect/i.test(combined))
       return 'Network errors detected. Check your internet connection and ensure a firewall or proxy is not blocking GitHub traffic.'
 
     if (/GH001|exceeds.*file size limit|file is.*larger than/i.test(combined))

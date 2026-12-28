@@ -49,6 +49,38 @@ function saveState(repoPath: string, state: MonitorState): void {
   writeJson(stateFile(repoPath), state)
 }
 
+// Change the stored state without waiting on anything in between, so a change
+// made elsewhere while a caller was waiting on GitHub or git is never
+// overwritten by an older copy. `change` reports whether it altered anything;
+// the file is only written when something did.
+function updateState(repoPath: string, change: (state: MonitorState) => boolean): void {
+  const state   = loadState(repoPath)
+  const changed = change(state)
+  const trimmed = dropFinishedFileLists(state)
+  if (changed || trimmed) saveState(repoPath, state)
+}
+
+function updatePR(repoPath: string, prNumber: number, patch: Partial<TrackedPR>): void {
+  updateState(repoPath, state => {
+    const tracked = state.trackedPRs[String(prNumber)]
+    if (!tracked) return false
+    Object.assign(tracked, patch)
+    return true
+  })
+}
+
+// Nothing reads a finished PR's file list again, and one PR can hold thousands
+// of paths. The PR itself is kept so it stays marked as dealt with.
+function dropFinishedFileLists(state: MonitorState): boolean {
+  let dropped = false
+  for (const tracked of Object.values(state.trackedPRs)) {
+    if (!tracked.resolved || tracked.followupPending || !tracked.lockedFiles?.length) continue
+    tracked.lockedFiles = []
+    dropped = true
+  }
+  return dropped
+}
+
 function parseGitHubSlug(url: string): { owner: string; repo: string } | null {
   const m = url.match(/github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/)
   if (!m) return null
@@ -96,13 +128,14 @@ class PRMonitorService {
     lockedFiles: string[],
     title: string,
   ): void {
-    const state = loadState(repoPath)
-    state.trackedPRs[String(prNumber)] = {
-      owner, repo, lockedFiles, title,
-      state: 'open',
-      recordedAt: new Date().toISOString(),
-    }
-    saveState(repoPath, state)
+    updateState(repoPath, state => {
+      state.trackedPRs[String(prNumber)] = {
+        owner, repo, lockedFiles, title,
+        state: 'open',
+        recordedAt: new Date().toISOString(),
+      }
+      return true
+    })
   }
 
   // Trigger an immediate check, called after every Fetch operation.
@@ -134,7 +167,7 @@ class PRMonitorService {
     const currentLogin = accounts.find(account => account.userId === currentAccountId)?.login ?? null
     const currentChanges = currentLogin ? await this.currentChangedFileSet(repoPath) : new Set<string>()
 
-    let dirty = false
+    const nothingLeftLocked: number[] = []
 
     for (const [numStr, tracked] of entries) {
       const prNumber = Number(numStr)
@@ -155,8 +188,7 @@ class PRMonitorService {
           await this.resolveMergedPRLockState(repoPath, tracked.lockedFiles, currentLogin, currentChanges)
         // Auto-resolve once nothing of this PR remains locked by the user.
         if (availableToUnlock.length === 0 && containsLocalChanges.length === 0) {
-          tracked.resolved = true
-          dirty = true
+          nothingLeftLocked.push(prNumber)
           continue
         }
         merged.push({ prNumber, title: tracked.title, htmlUrl, availableToUnlock, containsLocalChanges })
@@ -165,7 +197,7 @@ class PRMonitorService {
       }
     }
 
-    if (dirty) saveState(repoPath, state)
+    for (const prNumber of nothingLeftLocked) updatePR(repoPath, prNumber, { resolved: true })
 
     let mergedToMain: PRMonitorStatus['mergedToMain'] = null
     if (currentLogin) {
@@ -180,11 +212,7 @@ class PRMonitorService {
 
   // Mark a resolved/denied PR as acted-on so it stops surfacing on the pill / dialog.
   markResolved(repoPath: string, prNumber: number): void {
-    const state = loadState(repoPath)
-    const tracked = state.trackedPRs[String(prNumber)]
-    if (!tracked) return
-    tracked.resolved = true
-    saveState(repoPath, state)
+    updatePR(repoPath, prNumber, { resolved: true })
   }
 
   // Detect files whose committed work has landed in the default branch (merged
@@ -200,19 +228,23 @@ class PRMonitorService {
     const { availableToUnlock, containsLocalChanges, signatures } =
       await this.detectMainMerges(repoPath, currentLogin, currentChanges)
 
-    const state    = loadState(repoPath)
-    const notified = state.notifiedMainMerges ?? {}
+    let fresh: string[] = []
+    updateState(repoPath, state => {
+      const notified = state.notifiedMainMerges ?? {}
 
-    // Files merged at a content hash we haven't notified for yet.
-    const fresh = availableToUnlock.filter(p => notified[p] !== signatures[p])
+      // Files merged at a content hash we haven't notified for yet.
+      fresh = availableToUnlock.filter(p => notified[p] !== signatures[p])
 
-    // Re-sync the notified map to the current set (prune stale paths so a file
-    // re-locked later can notify again; record current hashes for merged files).
-    const live = new Set(availableToUnlock)
-    for (const p of Object.keys(notified)) if (!live.has(p)) delete notified[p]
-    for (const p of availableToUnlock) notified[p] = signatures[p]
-    state.notifiedMainMerges = notified
-    saveState(repoPath, state)
+      // Re-sync the notified map to the current set (prune stale paths so a file
+      // re-locked later can notify again; record current hashes for merged files).
+      const live  = new Set(availableToUnlock)
+      const stale = Object.keys(notified).filter(p => !live.has(p))
+      if (fresh.length === 0 && stale.length === 0) return false
+      for (const p of stale) delete notified[p]
+      for (const p of fresh) notified[p] = signatures[p]
+      state.notifiedMainMerges = notified
+      return true
+    })
 
     if (fresh.length === 0) return
 
@@ -255,30 +287,33 @@ class PRMonitorService {
 
       const { ref } = await gitService.defaultBranchRef(repoPath)
       // The default-branch ref must exist locally (i.e. it has been fetched).
-      if ((await execSafe(['rev-parse', '--verify', '--quiet', ref], repoPath)).exitCode !== 0) return empty
+      // Both sides are pinned to a commit: a checkout or fetch part-way through
+      // must not make unmerged work look merged.
+      const [head, main] = await Promise.all([this.commitOf(repoPath, 'HEAD'), this.commitOf(repoPath, ref)])
+      if (!head || !main) return empty
 
-      const mbRes = await execSafe(['merge-base', 'HEAD', ref], repoPath)
+      const mbRes = await execSafe(['merge-base', head, main], repoPath)
       if (mbRes.exitCode !== 0 || !mbRes.stdout.trim()) return empty
       const mergeBase = mbRes.stdout.trim()
 
       // Files you changed since diverging from main, and files that still differ
       // between your HEAD and main. A file you changed that no longer differs
       // from main has had its content merged in.
-      const changedByYou   = await this.diffNames(repoPath, mergeBase, 'HEAD')
+      const changedByYou   = await this.changedBlobs(repoPath, mergeBase, head)
       if (changedByYou.size === 0) return empty
-      const differFromMain = await this.diffNames(repoPath, 'HEAD', ref)
+      const differFromMain = await this.changedBlobs(repoPath, head, main)
 
       const availableToUnlock: string[] = []
       const containsLocalChanges: string[] = []
       const signatures: Record<string, string> = {}
 
       for (const filePath of myLockPaths) {
-        if (!changedByYou.has(filePath)) continue   // not part of your work
+        const blob = changedByYou.get(filePath)
+        if (!blob) continue                         // not part of your work, or deleted by it
         if (differFromMain.has(filePath)) continue  // your version isn't in main yet
         if (currentChanges.has(filePath)) { containsLocalChanges.push(filePath); continue }
-        const blob = await execSafe(['rev-parse', `${ref}:${filePath}`], repoPath)
-        if (blob.exitCode !== 0 || !blob.stdout.trim()) continue
-        signatures[filePath] = blob.stdout.trim()
+        // Not differing from main means main holds this same blob.
+        signatures[filePath] = blob
         availableToUnlock.push(filePath)
       }
       return { availableToUnlock, containsLocalChanges, signatures }
@@ -287,12 +322,26 @@ class PRMonitorService {
     }
   }
 
-  private async diffNames(repoPath: string, a: string, b: string): Promise<Set<string>> {
-    const res = await execSafe(['diff', '--name-only', a, b], repoPath)
-    if (res.exitCode !== 0) return new Set()
-    return new Set(
-      res.stdout.split('\n').map(line => line.trim().replace(/\\/g, '/')).filter(Boolean),
-    )
+  private async commitOf(repoPath: string, rev: string): Promise<string | null> {
+    const res = await execSafe(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], repoPath)
+    return res.exitCode === 0 ? res.stdout.trim() || null : null
+  }
+
+  // Every path that differs between two commits, with its blob in `to` (null
+  // when `to` doesn't have the file). One git call however many files changed.
+  // Renames are listed as a delete and an add, so no path is left out.
+  private async changedBlobs(repoPath: string, from: string, to: string): Promise<Map<string, string | null>> {
+    const res = await execSafe(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', from, to], repoPath)
+    // An unread comparison must not pass for "nothing differs from main".
+    if (res.exitCode !== 0) throw new Error(`Could not compare ${from} with ${to}`)
+    const blobs  = new Map<string, string | null>()
+    const fields = res.stdout.split('\0')
+    // ":<old mode> <new mode> <old blob> <new blob> <status>", then the path.
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const blob = fields[i].split(' ')[3]
+      blobs.set(fields[i + 1], blob && !/^0+$/.test(blob) ? blob : null)
+    }
+    return blobs
   }
 
   private async resolveSlug(repoPath: string): Promise<{ owner: string; repo: string } | null> {
@@ -327,8 +376,6 @@ class PRMonitorService {
 
     if (openPRs.length === 0) return
 
-    let dirty = false
-
     for (const [numStr, tracked] of openPRs) {
       const prNumber = Number(numStr)
       try {
@@ -338,10 +385,10 @@ class PRMonitorService {
 
         if (status.state === 'open') continue  // still open, nothing to do
 
-        tracked.state = status.merged ? 'closed-merged' : 'closed-denied'
-        tracked.followupPending = true
-        saveState(repoPath, state)
-        dirty = true
+        updatePR(repoPath, prNumber, {
+          state: status.merged ? 'closed-merged' : 'closed-denied',
+          followupPending: true,
+        })
 
         const htmlUrl     = `https://github.com/${slug.owner}/${slug.repo}/pull/${prNumber}`
         const { accounts, currentAccountId } = authService.listAccounts()
@@ -405,14 +452,11 @@ class PRMonitorService {
         }
 
         this.emitNotification(n)
-        tracked.followupPending = false
-        saveState(repoPath, state)
+        updatePR(repoPath, prNumber, { followupPending: false })
       } catch {
         // GitHub API error — leave as open, retry next poll
       }
     }
-
-    if (dirty) saveState(repoPath, state)
   }
 
   private async resolveMergedPRLockState(
@@ -423,8 +467,9 @@ class PRMonitorService {
   ): Promise<{ containsLocalChanges: string[]; availableToUnlock: string[] }> {
     try {
       const currentLocks = await lockService.listLocks(repoPath)
+      const lockByPath = new Map(currentLocks.map(lock => [lock.path, lock]))
       const mine = filePaths
-        .map(filePath => currentLocks.find(lock => lock.path === filePath))
+        .map(filePath => lockByPath.get(filePath))
         .filter((lock): lock is NonNullable<(typeof currentLocks)[number]> => lock != null)
         .filter(lock => isGitHubLockOwner(lock, currentLogin))
 

@@ -23,6 +23,7 @@ import { logFailureContext } from '../util/diagnostics'
 import { parseNumstat } from '../util/git-paths'
 import { withRepoSlot, repoSlotState, pendingRefreshBarrier } from '../util/repo-gate'
 import { gitService } from '../services/GitService'
+import { fastRefreshService } from '../services/FastRefreshService'
 import { indexRecoveryService } from '../services/IndexRecoveryService'
 import { authService } from '../services/AuthService'
 import { logService } from '../services/LogService'
@@ -202,8 +203,13 @@ function trailLine(channel: string, repoPath: string | null, args: unknown[]): s
 
 // Mirrors electron/cancellation.ts, which the renderer imports. Not imported here:
 // the handler tests substitute every sibling module, and a new import would be replaced too.
+const errorMessage = (error: unknown): string => String((error as { message?: unknown } | null)?.message ?? error)
+const isShutdownError = (error: unknown): boolean => /\bLucid Git is shutting down\. .{0,40} was cancelled\.\s*$/.test(errorMessage(error))
 const isCancellation = (error: unknown): boolean =>
-  /\b(?:Blueprint|Scene) review cancelled\.?\s*$/.test(String((error as { message?: unknown } | null)?.message ?? error))
+  isShutdownError(error) || /\b(?:Blueprint|Scene) review cancelled\.?\s*$/.test(errorMessage(error))
+// Closing the app during a long queue cancels thousands of calls at once. One
+// line per kind of call says it; a line each buried the rest of the log.
+const loggedShutdownChannels = new Set<string>()
 
 function formatIpcFailure(channel: string, args: unknown[], error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -292,6 +298,13 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
         // Read `message` directly: an error from another realm is not `instanceof Error`.
         const reason = (error as { message?: unknown } | null)?.message
         const firstLine = (typeof reason === 'string' ? reason : String(error)).split('\n')[0].slice(0, 200)
+        if (isShutdownError(error)) {
+          if (!loggedShutdownChannels.has(channel)) {
+            loggedShutdownChannels.add(channel)
+            logService.info(`ipc.${channel}`, 'Cancelled because Lucid Git is closing. Other cancelled calls of this kind are not listed.')
+          }
+          throw error
+        }
         if (isCancellation(error)) {
           // Superseded by a newer request: not a failure, so no failure context and no error entry.
           trail('info', `Cancelled ${channel} after ${((Date.now() - startedWork) / 1000).toFixed(1)}s: ${firstLine}`)
@@ -430,7 +443,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
 
   handleRead(CHANNELS.GIT_STATUS, async (_event, repoPath: string, panel = false) => {
     const covered = panel ? watcherService.beginPanelRead(repoPath) : undefined
-    const result = await gitService.status(repoPath)
+    const result = await gitService.status(repoPath, 'ipc', panel === true)
     covered?.()
     return result
     // Status calls queue behind one another, so each scan arms its own deadline.
@@ -812,9 +825,11 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     return gitService.potentialMergeConflicts(repoPath, mode)
   })
 
-  handle(CHANNELS.GIT_MERGE, async (_event, repoPath: string, targetBranch: string) => {
+  handle(CHANNELS.GIT_MERGE, async (event, repoPath: string, targetBranch: string) => {
     try {
-      await runGitOp('Merge', () => gitService.merge(repoPath, targetBranch))
+      await runGitOp('Merge', () => gitService.merge(repoPath, targetBranch, step => {
+        if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_OPERATION_PROGRESS, step)
+      }))
     } catch (error) {
       // Predictions never write history. Record only verified unmerged files
       // after Git reports a conflict from an actual merge attempt.
@@ -838,7 +853,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   // Merge-state queries take a read slot so they wait out a resolve rather than
   // racing it: `git diff` writes back its refreshed index, taking index.lock.
   handle(CHANNELS.GIT_MERGE_GET_CONFLICT_TEXT, async (_event, repoPath: string, filePath: string) => {
-    return withRepoSlot(repoPath, 'read', () => gitService.getMergeConflictText(repoPath, filePath))
+    return withRepoSlot(repoPath, 'read', () => gitService.getMergeConflictText(repoPath, filePath), undefined, CHANNELS.GIT_MERGE_GET_CONFLICT_TEXT)
   })
 
   handle(CHANNELS.GIT_MERGE_RESOLVE_TEXT, async (_event, repoPath: string, filePath: string, choice: 'ours' | 'theirs') => {
@@ -862,7 +877,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       if (state.blockingReason) return { ...state, conflicts: [] }
       const conflicts = await gitService.listInProgressConflicts(repoPath)
       return { ...state, conflicts }
-    })
+    }, undefined, CHANNELS.GIT_MERGE_IN_PROGRESS)
   })
 
 // ── Locks — Phase 5 ───────────────────────────────────────────────────────
@@ -1025,7 +1040,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     return notificationService.list(repoPath)
   })
 
-  handle(CHANNELS.NOTIFICATION_MARK_READ, async (_event, id: number) => {
+  handle(CHANNELS.NOTIFICATION_MARK_READ, async (_event, id: number | number[]) => {
     notificationService.markRead(id)
   })
   handle(CHANNELS.NOTIFICATION_CLEAR_ALL, async () => notificationService.clearAll())
@@ -1218,7 +1233,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
 
   handle(CHANNELS.TEAM_CONFIG_APPLY, async (_event, repoPath: string, config: TeamConfig) => {
     await requireAdmin(repoPath)
-    return withRepoSlot(repoPath, 'write', () => teamConfigService.apply(repoPath, config))
+    return withRepoSlot(repoPath, 'write', () => teamConfigService.apply(repoPath, config), undefined, CHANNELS.TEAM_CONFIG_APPLY)
   })
 
   // ── Git Tools ─────────────────────────────────────────────────────────────
@@ -1244,7 +1259,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
       if (!state) return null
       const conflicts = includeConflictDetails ? await gitService.listInProgressCherryPickConflicts(repoPath) : []
       return { ...state, conflicts }
-    })
+    }, undefined, CHANNELS.GIT_CHERRY_PICK_IN_PROGRESS)
   })
 
   handle(CHANNELS.GIT_CHERRY_PICK_CONTINUE, async (_event, repoPath: string) => {
@@ -1333,6 +1348,7 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   // ── File-system watcher ───────────────────────────────────────────────────
   handle(CHANNELS.GIT_WATCH_STATUS, async (event, repoPath: string) => {
     const sender = event.sender
+    fastRefreshService.keepOnly(repoPath)
     await watcherService.watch(repoPath, kind => {
       if (sender.isDestroyed()) return
       const win = BrowserWindow.fromWebContents(sender)

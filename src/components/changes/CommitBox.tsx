@@ -266,7 +266,7 @@ export function CommitBox({ deferredStagePaths }: CommitBoxProps = {}) {
           </span>
           <span
             className={cn(
-              'text-[9px] font-mono text-lg-text-secondary/70 font-semibold shrink-0',
+              'text-[9px] font-mono text-lg-text-secondary font-semibold shrink-0',
               !headPushed && 'invisible',
             )}
             aria-hidden={!headPushed}

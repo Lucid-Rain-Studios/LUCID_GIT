@@ -14,9 +14,11 @@ function service(runnerMock, remote = 'https://github.com/owner/repo.git', maint
     electron: { BrowserWindow: { getAllWindows: () => [{ webContents: { isDestroyed: () => false, send: (...args) => events.push(args) } }] } },
     '../ipc/channels': { CHANNELS: { EVT_LOCK_CHANGED: 'locks' } },
     './AuthService': { authService: { getCurrentToken: async () => { tokens++; return null }, listAccounts: () => ({ currentAccountId: 'me' }) } },
-    './GitService': { gitService: { getRemoteUrl: async () => { remotes++; return remote }, lfsLocksMaintenance: maintenance } },
+    './GitService': { gitService: { getRemoteUrl: async () => { remotes++; return remote }, lfsLocksMaintenance: maintenance,
+      changedPathsUnguarded: (...args) => require(path.join(DIST, 'services/GitService')).gitService.changedPathsUnguarded(...args) } },
     './HeatmapService': { heatmapService: { recordLockEvent: event => heat.push(event) } },
     '../util/dugite-exec': runnerMock,
+    '../util/lfs-lock-api': runnerMock === runner ? require(path.join(DIST, 'util/lfs-lock-api')) : { openLockApi: async () => null },
     ...(runnerMock === runner ? { '../util/unlock-permissions': require(path.join(DIST, 'util/unlock-permissions')) } : {}),
   }).exports
   return { lockService, events, heat, reads: () => ({ tokens, remotes }) }

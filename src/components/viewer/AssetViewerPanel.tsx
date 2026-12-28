@@ -263,7 +263,7 @@ export function AssetViewerPanel() {
           {!verLoading && versions.length > 0 && (
             <span style={{
               fontFamily: 'var(--lg-font-mono)', fontSize: 9,
-              color: '#344057', background: '#131720',
+              color: '#7b8499', background: '#131720',
               border: '1px solid #1e2840', borderRadius: 10,
               padding: '0 5px', lineHeight: '16px',
             }}>{versions.length}</span>

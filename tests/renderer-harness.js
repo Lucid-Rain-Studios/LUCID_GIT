@@ -49,6 +49,8 @@ function component(file, mocks = {}, globals = {}) {
       // Permission behavior has real Git/LFS coverage in unlock-permissions;
       // other isolated service fixtures focus on cache recovery and routing.
       name === '../util/unlock-permissions' ? { prepareUnlockPermissions: async () => ({ gitArgs: [], apply: async () => {} }) } :
+      // Logging only observes; tests that check it pass their own.
+      name === './LogService' ? { logService: { info() {}, warn() {}, error() {} } } :
       name === './stateTreeReview' ? component('src/lib/stateTreeReview.ts', {}, globals).exports :
       // Performance settings: real defaults (Medium), so components and services behave as shipped.
       name === './PerformanceService' ? component('electron/services/PerformanceService.ts', {}, { ...globals, __privateExports: [] }).exports :

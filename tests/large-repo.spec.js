@@ -248,6 +248,7 @@ function folderLocks({ listingFails = false } = {}) {
       if (file !== 'Maps/Vanished.umap') server.set(file, { id: 'id-' + file, path: file, owner: { login: 'me', name: 'me' } })
       return { stdout: '', stderr: '' }
     }, execWithStdin: async () => ({ stdout: '', stderr: '' }) },
+    '../util/lfs-lock-api': { openLockApi: async () => null },
     './AuthService': { authService: { getCurrentToken: async () => 'token', listAccounts: () => ({ accounts: [], currentAccountId: null }) } },
     './GitService': { gitService: { getRemoteUrl: async () => 'url', lfsTrackedFiles: async () => [...Array.from({ length: 300 }, (_, i) => `Maps/F${i}.umap`), 'Maps/B.umap', 'Maps/Denied.umap', 'Maps/Vanished.umap', 'Other/X.umap'] } },
     './HeatmapService': { heatmapService: { recordLockEvents: events => recorded.push(...events) } },
@@ -273,4 +274,21 @@ test('locks the server accepted are still reported when the closing refresh fail
   expect(await h.run()).toEqual({ locked: 301, skipped: 1, failed: 1 })
   expect(h.recorded).toEqual([])
   expect(h.steps.at(-1)).toMatchObject({ status: 'error', label: expect.stringContaining('could not be refreshed') })
+})
+
+test('the automatic conflict check shares the monitor scan, and an in-depth check reads fresh', async () => {
+  const { gitService } = require(path.join(DIST, 'services/GitService'))
+  const repo = tmpDir('conflict-scan-'), sources = []
+  git(repo, 'init', '-qb', 'main'); git(repo, 'config', 'user.name', 'me'); git(repo, 'config', 'user.email', 'me@test.local')
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'base')
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'two')
+  const scan = gitService.scanStatus
+  gitService.scanStatus = function (repoPath, source) { sources.push(source); return scan.call(this, repoPath, source) }
+  try {
+    const [report] = await Promise.all([gitService.potentialMergeConflicts(repo, 'lightweight'), gitService.cachedStatus(repo)])
+    expect(report.changedFiles).toEqual(['a.txt']); expect(sources).toEqual(['monitor'])
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'new')
+    expect((await gitService.potentialMergeConflicts(repo, 'deep')).changedFiles).toEqual(['a.txt', 'b.txt'])
+    expect(sources).toEqual(['monitor', 'working-changes'])
+  } finally { gitService.scanStatus = scan }
 })

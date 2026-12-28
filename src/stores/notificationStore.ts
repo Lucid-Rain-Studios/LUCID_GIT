@@ -21,8 +21,8 @@ interface NotificationState {
 
 // Persist read state to disk so it survives app restart. Fire-and-forget;
 // any failure is logged via the wrapped IPC layer.
-function persistRead(id: number): void {
-  ipc.notificationMarkRead(id).catch(() => {})
+function persistRead(ids: number | number[]): void {
+  ipc.notificationMarkRead(ids).catch(() => {})
 }
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
@@ -56,7 +56,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   markAllRead: () => {
     const unreadIds = get().notifications.filter(n => !n.read).map(n => n.id)
-    unreadIds.forEach(persistRead)
+    // One write for all of them: a write each froze the app for many seconds.
+    if (unreadIds.length > 0) persistRead(unreadIds)
     set(state => ({
       notifications: state.notifications.map(n => ({ ...n, read: true })),
       unreadCount:   0,

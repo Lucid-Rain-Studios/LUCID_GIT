@@ -11,8 +11,12 @@ import { externalActorPrefix } from '../util/external-actors'
 import { execSafe, withGitTimeout } from '../util/dugite-exec'
 import { owningMapCandidate } from '../util/external-actors'
 import { confirmsMapOwnership, discoverExternalActors, emptyExternalReview, estimatedCaptureBytes, mutableActorStamp } from './ExternalActorReview'
-import { withRepoSlot } from '../util/repo-gate'
+import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
 import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide } from '../blueprintTypes'
+
+/** Names this work in "repository is busy" messages and logs. */
+const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>): Promise<T> =>
+  claimRepoSlot(repo, kind, fn, undefined, 'asset review')
 
 const EXTRACTOR_VERSION = '17-widget-event-graphs-arrays-v1-uassetapi-3228c1e8-utf8'
 const READER_VERSION = 17

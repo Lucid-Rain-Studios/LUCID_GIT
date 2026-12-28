@@ -19,6 +19,8 @@ interface MergePreviewDialogProps {
   children?: React.ReactNode
 }
 
+const errorText = (error: unknown) => String(error).replace(/^(?:Error:\s*)+/, '')
+
 function timeAgo(iso: string): string {
   const diff = (Date.now() - new Date(iso).getTime()) / 1000
   if (diff < 60)    return 'just now'
@@ -169,8 +171,10 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
     // conflicts and bailed), jump straight to conflict-resolution mode against
     // the existing MERGE_HEAD. Re-running the merge would just fail with
     // "MERGE_HEAD exists" and never let the user resolve anything.
-    ipc.mergeInProgress(repoPath)
-      .then(async (inProgress) => {
+    // One operation around every read here, so the loading bar runs until the
+    // preview is ready rather than stopping at the first answer.
+    opRun(`Analyzing merge with ${targetBranch}…`, async () => {
+        const inProgress = await ipc.mergeInProgress(repoPath)
         if (inProgress) {
           setIsRealMerge(inProgress.kind === 'merge')
           setRecoveredMergeBranch(inProgress.mergedBranch)
@@ -183,7 +187,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
         }
 
         const [preview, forwardDiff, reverseDiff] = await Promise.all([
-          opRun(`Analyzing merge with ${targetBranch}…`, () => ipc.mergePreview(repoPath, targetBranch)),
+          ipc.mergePreview(repoPath, targetBranch),
           ipc.branchDiff(repoPath, currentBranch, targetBranch),
           ipc.branchDiff(repoPath, targetBranch, currentBranch),
         ])
@@ -201,7 +205,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
         setLoading(false)
       })
       .catch(e => {
-        setError(String(e))
+        setError(errorText(e))
         setLoading(false)
       })
   }, [repoPath, targetBranch, currentBranch, opRun])
@@ -223,7 +227,9 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       onMerged()
       onClose()
     } catch (e) {
-      const msg = String(e)
+      const msg = errorText(e)
+      let attention = 'Merge needs attention'
+      let explanation = msg
       if (msg.includes('Merge completion blocked:')) {
         const pending = await ipc.mergeInProgress(repoPath).catch(() => null)
         if (pending?.kind === 'merge') {
@@ -235,7 +241,8 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
           setInConflictResolution(true)
           setError(null)
         } else setError(msg)
-      } else if (msg.toLowerCase().includes('conflict')) {
+      // The word alone proves nothing: it may be part of a branch or file name.
+      } else if (msg.toLowerCase().includes('conflict') && await ipc.mergeInProgress(repoPath).catch(() => undefined) !== null) {
         const status = await ipc.status(repoPath).catch(() => [])
         const conflictMap = new Map(conflicts.map(c => [c.path, c]))
         for (const file of status.filter(isUnmerged)) {
@@ -246,10 +253,16 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
         setConflicts([...conflictMap.values()])
         setInConflictResolution(true)
         setError(null)
+        const open = [...conflictMap.values()].filter(c => !c.autoResolved).length
+        if (open > 0) {
+          attention = `Merge stopped: ${open} conflict${open === 1 ? '' : 's'} to resolve`
+          explanation = 'Choose which version to keep for each file, then complete the merge.'
+          useOperationStore.setState({ feedback: { kind: 'error', text: attention, details: msg } })
+        }
       } else {
         setError(msg)
       }
-      await pauseTask('Merge needs attention', msg)
+      await pauseTask(attention, explanation)
     }
   }
 
@@ -264,21 +277,31 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
     setError(null)
     try {
       await startTask(isRealMerge ? 'Completing merge…' : 'Applying choices…')
-      for (const c of conflicts) {
-        const choice = preselectedChoices[c.path]
-        if (!choice) continue
-        await runStep(`Resolving ${c.path}…`, () => ipc.mergeResolveText(repoPath, c.path, choice))
-      }
-      await runStep(isRealMerge ? 'Finalizing merge...' : 'Applying choices...',
-        () => ipc.mergeContinue(repoPath, displayMergeBranch))
+      const chosen = conflicts.filter(c => preselectedChoices[c.path])
+      // One operation for the whole list: the bar counts files instead of
+      // finishing and restarting for each one.
+      await runStep(isRealMerge ? 'Completing merge…' : 'Applying choices…', async () => {
+        const { updateStep } = useOperationStore.getState()
+        for (const [index, c] of chosen.entries()) {
+          updateStep({ id: 'merge-resolve', label: 'Resolving conflicts', status: 'running', detail: c.path,
+            current: index + 1, total: chosen.length, progress: Math.floor(index / chosen.length * 100) })
+          try {
+            await ipc.mergeResolveText(repoPath, c.path, preselectedChoices[c.path])
+          } catch (error) {
+            throw new Error(`Could not resolve ${c.path} (file ${index + 1} of ${chosen.length}). ${errorText(error)}`)
+          }
+        }
+        updateStep({ id: 'merge-commit', label: isRealMerge ? 'Creating merge commit' : 'Finishing', status: 'running' })
+        await ipc.mergeContinue(repoPath, displayMergeBranch)
+      })
       if (!standalone) { await refreshStatus(); bumpSyncTick(true) }
       await finishTask(isRealMerge ? 'Merge complete' : 'Choices applied', isRealMerge)
       onMerged()
       onClose()
     } catch (e) {
-      if (String(e).includes('Merge completion blocked:')) setBlockingReason(String(e))
-      else setError(String(e))
-      await pauseTask('Merge needs attention', String(e))
+      if (String(e).includes('Merge completion blocked:')) setBlockingReason(errorText(e))
+      else setError(errorText(e))
+      await pauseTask('Merge needs attention', errorText(e))
     }
   }
 
@@ -294,8 +317,8 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       await finishTask('Merge aborted')
       onClose()
     } catch (e) {
-      setError(String(e))
-      await pauseTask('Merge needs attention', String(e))
+      setError(errorText(e))
+      await pauseTask('Merge needs attention', errorText(e))
     }
   }
 
@@ -314,7 +337,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
       onMerged()
       onClose()
     } catch (e) {
-      const msg = String(e)
+      const msg = errorText(e)
       const pending = await ipc.mergeInProgress(repoPath).catch(() => null)
       if (pending?.kind === 'merge') {
         setBlockingReason(pending.blockingReason ?? null)
@@ -326,7 +349,7 @@ export function MergePreviewDialog({ targetBranch, onClose, onMerged, standalone
         // blocked merge is already explained by the recovery banner.
         setError(pending.blockingReason || pending.conflicts.length ? null : msg)
       } else setError(msg)
-      await pauseTask('Merge needs attention', String(e))
+      await pauseTask('Merge needs attention', msg)
     }
   }
 

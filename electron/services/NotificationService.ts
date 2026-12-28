@@ -64,8 +64,9 @@ class NotificationService {
     return n
   }
 
-  markRead(id: number): void {
-    // Scan all notification files in userData to find the one containing this id
+  markRead(id: number | number[]): void {
+    const pending = new Set(Array.isArray(id) ? id : [id])
+    // Scan the notification files in userData, writing each at most once.
     const userDataPath = app.getPath('userData')
     let files: string[]
     try {
@@ -76,15 +77,16 @@ class NotificationService {
       return
     }
     for (const file of files) {
+      if (pending.size === 0) return
       const filePath = path.join(userDataPath, file)
       try {
         const notifications = readJson(filePath, (value): value is AppNotification[] => Array.isArray(value) && value.every(item => isRecord(item) && typeof item.id === 'number'), [])
-        const idx = notifications.findIndex(n => n.id === id)
-        if (idx !== -1) {
-          notifications[idx] = { ...notifications[idx], read: true }
-          writeJson(filePath, notifications)
-          return
+        const found = notifications.filter(n => pending.has(n.id))
+        if (found.length === 0) continue
+        if (found.some(n => !n.read)) {
+          writeJson(filePath, notifications.map(n => pending.has(n.id) ? { ...n, read: true } : n))
         }
+        for (const n of found) pending.delete(n.id)
       } catch {
         // skip corrupt file
       }

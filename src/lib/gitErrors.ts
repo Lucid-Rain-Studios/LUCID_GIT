@@ -138,6 +138,27 @@ const DEFS: ErrorDef[] = [
     ],
     docsUrl: 'https://docs.github.com/en/authentication/troubleshooting-ssh',
   },
+  // Before NETWORK_TIMEOUT: these timeouts never left this computer.
+  {
+    code: 'REPOSITORY_BUSY',
+    test: /Timed out waiting for repository (?:read|write) access/i,
+    title: 'Repository is busy',
+    description: 'Another operation on this repository was still running, so this one did not start. Nothing was changed.',
+    causes: ['A long checkout, pull, merge or unlock is still running', 'Several scans of a large repository are queued'],
+    severity: 'warning',
+    canAutoFix: false,
+    fixes: [{ label: 'Wait for the operation named under "Busy with", then try again' }],
+  },
+  {
+    code: 'LOCAL_GIT_TIMEOUT',
+    test: /\bgit:[\w-]+ timed out after/i,
+    title: 'Git took too long to answer',
+    description: 'A local Git command was stopped at its time limit. This is not an internet problem.',
+    causes: ['The disk is busy, or the repository is very large', 'Antivirus or a sync tool is scanning the folder', 'Another program is using the repository'],
+    severity: 'warning',
+    canAutoFix: false,
+    fixes: [{ label: 'Wait for disk activity to settle, then try again' }, { label: 'If it repeats, copy Bug Logs: git.slow entries name the slow command' }],
+  },
   {
     code: 'NETWORK_TIMEOUT',
     test: /timed? ?out|connection (refused|reset|timed)|Could not resolve host|curl error|SSL_connect/i,

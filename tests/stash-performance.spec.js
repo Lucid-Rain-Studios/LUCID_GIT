@@ -354,7 +354,7 @@ test('real LFS stash restores clean selected staged assets as full working copie
   expect(fs.readFileSync(asset).equals(staged)).toBe(true)
 })
 
-for (const action of ['Apply', 'Pop', 'Drop']) test(`real LFS stash ${action} uses one Git command and preserves HEAD and expected bytes`, async () => {
+for (const action of ['Apply', 'Pop', 'Drop']) test(`real LFS stash ${action} uses one stash command and preserves HEAD and expected bytes`, async () => {
   const repo = lfsRepo(['Asset']), working = Buffer.alloc(200_000, 42), untracked = Buffer.from('new work')
   const head = git(repo, 'rev-parse', 'HEAD'), base = fs.readFileSync(path.join(repo, 'Asset.uasset'))
   fs.writeFileSync(path.join(repo, 'Asset.uasset'), working)
@@ -362,7 +362,9 @@ for (const action of ['Apply', 'Pop', 'Drop']) test(`real LFS stash ${action} us
   await gitService.stashSave(repo, 'work')
   const stash = git(repo, 'rev-parse', 'refs/stash')
   const result = await countGitSpawns(() => gitService['stash' + action](repo, 'stash@{0}'))
-  expect(result.spawns).toBe(1)
+  // Apply and Pop then read three things to restore file sizes in the index,
+  // which spares every later scan from reading the assets again.
+  expect(result.spawns).toBe(action === 'Drop' ? 1 : 4)
   expect(git(repo, 'rev-parse', 'HEAD')).toBe(head)
   expect(fs.readFileSync(path.join(repo, 'Asset.uasset'))).toEqual(action === 'Drop' ? base : working)
   expect(fs.existsSync(path.join(repo, 'new.txt'))).toBe(action !== 'Drop')

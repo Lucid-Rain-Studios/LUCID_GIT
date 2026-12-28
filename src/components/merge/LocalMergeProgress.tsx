@@ -1,7 +1,7 @@
 import { usePRReviewStore } from '@/stores/prReviewStore'
 import { useEffect } from 'react'
 import { ipc } from '@/ipc'
-import { useMergeWindowStore } from '@/stores/mergeWindowStore'
+import { showMergeWindowOperation, useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { MergeProgressCard } from './MergeProgressCard'
 
 export function LocalMergeProgress() {
@@ -10,6 +10,8 @@ export function LocalMergeProgress() {
   useEffect(() => ipc.onMergeWindowProgress((progress, context) => {
     useMergeWindowStore.setState({ task: progress ? { ...context, ...progress } : null })
   }), [])
+
+  useEffect(() => ipc.onMergeWindowOperation(showMergeWindowOperation), [])
 
   if (!task || (prReview && task.phase === 'complete')) return null
   return <MergeProgressCard

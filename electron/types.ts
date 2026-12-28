@@ -372,6 +372,8 @@ export interface AppSettings {
   performance?: PerformanceSettings
   /** Terminal id from TerminalService, or 'auto' to use the first installed one. */
   preferredTerminal?: string
+  /** Scan only files Windows reported as changed; see FastRefreshService. */
+  fastRefresh?: boolean
 }
 
 export interface TeamConfig {

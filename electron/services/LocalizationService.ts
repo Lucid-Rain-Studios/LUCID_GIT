@@ -3,9 +3,13 @@ import path from 'node:path'
 import os from 'node:os'
 import { assetDiffService } from './AssetDiffService'
 import { execSafe } from '../util/dugite-exec'
-import { withRepoSlot } from '../util/repo-gate'
+import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
 import { isLocalizationFile, type LocalizationDocument } from '../localizationTypes'
 import { LOCALIZATION_MAX_BYTES, readLocalization } from './LocalizationReader'
+
+/** Names this work in "repository is busy" messages and logs. */
+const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>): Promise<T> =>
+  claimRepoSlot(repo, kind, fn, undefined, 'localization scan')
 
 const pending = new Map<string, Promise<LocalizationDocument>>()
 

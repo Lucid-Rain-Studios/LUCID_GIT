@@ -182,11 +182,12 @@ function waitForSlot(
       if (settled) return
       const at = gate.waiting.indexOf(waiter)
       if (at !== -1) gate.waiting.splice(at, 1)
+      const holders = describeHolders(gate)
       logService.warn(
         'git.gate',
-        `A ${kind} (${label}) timed out waiting for the repository slot: ${repoPath}; held by: ${describeHolders(gate)}`,
+        `A ${kind} (${label}) timed out waiting for the repository slot: ${repoPath}; held by: ${holders}`,
       )
-      finish(new Error(`Timed out waiting for repository ${kind} access. Retry after the current operation finishes.`))
+      finish(new Error(`Timed out waiting for repository ${kind} access. Retry after the current operation finishes. Busy with: ${holders}.`))
       pump(gateKey(repoPath))
     }, MAX_WAIT_FOR_SLOT_MS)
   })

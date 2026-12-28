@@ -111,7 +111,7 @@ class ForecastService {
       await gitService.fetch(repoPath)
       if (this.status.get(repoPath) !== status || this.pauseCount) return
       const modifiedFiles = new Set((await gitService.cachedStatus(repoPath)).map(file => file.path))
-      await withRepoSlot(repoPath, 'read', () => this.pollCurrent(repoPath, status, modifiedFiles))
+      await withRepoSlot(repoPath, 'read', () => this.pollCurrent(repoPath, status, modifiedFiles), undefined, 'conflict forecast')
     } catch (error) {
       if (this.status.get(repoPath) === status) {
         status.error = String(error)

@@ -127,7 +127,7 @@ export function BlameSection({ entries, loading, expanded = false }: { entries: 
             <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#3a4260', flexShrink: 0 }}>
               {timeAgo(b.timestamp)}
             </span>
-            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9, color: '#2a3040', flexShrink: 0, minWidth: 60, textAlign: 'right' }}>
+            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9, color: '#7b8499', flexShrink: 0, minWidth: 60, textAlign: 'right' }}>
               {lines}
             </span>
           </div>
@@ -223,20 +223,20 @@ export function FileDetails({ repoPath, filePath, hash, remoteUrl = null, histor
         display: 'flex', alignItems: 'center', height: 30, paddingLeft: 12, paddingRight: 10,
         borderTop: '1px solid #1e2436', borderBottom: '1px solid #181e2e', marginTop: 8,
       }}>
-        <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#2a3040', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+        <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
           File History
         </span>
       </div>
 
       {histLoading ? (
-        <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040' }}>Loading...</div>
+        <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499' }}>Loading...</div>
       ) : histError ? (
         <div role="alert" className="p-3 text-lg-text-primary">
           Could not load file history: {histError}
           <button className="lg-toolbar-control ml-2" onClick={loadHistory}>Retry history</button>
         </div>
       ) : history.length === 0 ? (
-        <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#2a3040' }}>No history available</div>
+        <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>No history available</div>
       ) : history.map((c, i) => {
         const col = authorColor(c.author)
         return (
@@ -328,7 +328,7 @@ function AssetPanel({ repoPath, filePath, hash, remoteUrl }: { repoPath: string;
         borderBottom: '1px solid #1e2436', overflow: 'hidden',
       }}>
         {thumbLoading ? (
-          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040' }}>Loading...</span>
+          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499' }}>Loading...</span>
         ) : thumbSrc ? (
           <img src={`file://${thumbSrc}`} alt={fileName} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
         ) : (
@@ -413,7 +413,7 @@ export function FileDetailsSidePanel({
       <div style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
         {diffLoading && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0d0f15' }}>
-            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#344057' }}>Loading diff...</span>
+            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#7b8499' }}>Loading diff...</span>
           </div>
         )}
         {!diffLoading && diff && <TextDiff diff={diff} />}

@@ -1,3 +1,4 @@
+import { logService } from './LogService'
 import { isGitHubLockOwner } from '../util/github-login'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,6 +16,7 @@ import { heatmapService, type LockEventRecord } from './HeatmapService'
 import { gitService } from './GitService'
 import { performanceService } from './PerformanceService'
 import { prepareUnlockPermissions } from '../util/unlock-permissions'
+import { openLockApi } from '../util/lfs-lock-api'
 
 // Window after a self-unlock during which a poll-detected lock removal is
 // attributed to that unlock rather than to an external force-unlock. Generous
@@ -45,6 +47,10 @@ export interface BulkUnlockResult {
 // Large repositories can take over a minute to page through server locks.
 const LOCK_LIST_TIMEOUT_MS = 180_000
 const MAX_NAMED_BLOCKED = 20
+/** Finding the lock server costs about as much as this many Git LFS unlocks. */
+const LOCK_API_MIN_FILES = 8
+/** Files checked together for local changes, shortly before they are unlocked. */
+const DIRTY_CHECK_BATCH = 256
 /** Every unlock is a Git LFS process that starts a dozen more, so spare small machines. */
 const UNLOCK_WORKERS = Math.min(8, Math.max(4, Math.floor(os.availableParallelism() / 2)))
 /** Lock-history rows written per SQLite transaction before yielding. */
@@ -292,6 +298,35 @@ class LockService {
           ? await this.listLocksUnguarded(repoPath) : []
         const work = targets.map(target => ({ ...target, filePath: target.filePath.replace(/\\/g, '/'),
           lockId: target.lockId ?? locks.find(lock => lock.path === target.filePath.replace(/\\/g, '/'))?.id }))
+        const authArgs = gitAuthArgs(token, remoteUrl)
+        const api = work.length > LOCK_API_MIN_FILES ? await openLockApi(repoPath, authArgs) : null
+        // Git LFS refuses to unlock a file with local changes unless forced. Do
+        // the same check in small groups, so each answer is recent when used.
+        const checks = new Map<number, Promise<Set<string>>>()
+        const changedNear = (index: number) => {
+          const group = Math.floor(index / DIRTY_CHECK_BATCH)
+          let check = checks.get(group)
+          if (!check) {
+            const files = work.slice(group * DIRTY_CHECK_BATCH, (group + 1) * DIRTY_CHECK_BATCH)
+            check = gitService.changedPathsUnguarded(repoPath, files.map(file => file.filePath))
+            checks.set(group, check)
+          }
+          return check
+        }
+        /** False when Git LFS has to handle this file itself. */
+        const unlockDirectly = async (index: number): Promise<boolean> => {
+          const target = work[index]
+          if (!api || !target.lockId) return false
+          if (!target.force) {
+            const changed = await changedNear(index).catch(() => null)
+            if (!changed) return false
+            if (changed.has(target.filePath)) throw new Error('Cannot unlock file with uncommitted changes')
+          }
+          const answer = await api.unlock(target.lockId, target.force ?? false)
+          if (answer.kind === 'refused') throw new Error(answer.message)
+          if (answer.kind === 'stale') throw new Error('Lock not found')
+          return answer.kind === 'done'
+        }
         const worker = async (number: number) => {
           const storage = path.join(root, String(number))
           await fs.promises.mkdir(storage)
@@ -300,12 +335,12 @@ class LockService {
             const id = `unlock-batch-file-${index}`
             onProgress?.({ id, label: 'Unlocking file', status: 'running', detail: target.filePath })
             try {
-              const args = [...gitAuthArgs(token, remoteUrl), ...permissions.gitArgs, '-c', `lfs.storage=${storage}`,
+              const args = [...authArgs, ...permissions.gitArgs, '-c', `lfs.storage=${storage}`,
                 'lfs', 'unlock', ...(target.force ? ['--force'] : []),
                 ...(target.lockId ? [`--id=${target.lockId}`] : [target.filePath])]
               try {
                 // Git LFS checks file status; suppress optional index writes too.
-                await execWithStdin(args, repoPath, '', { GIT_OPTIONAL_LOCKS: '0' })
+                if (!await unlockDirectly(index)) await execWithStdin(args, repoPath, '', { GIT_OPTIONAL_LOCKS: '0' })
               } catch (error) {
                 if (!/Lock not found/i.test(String(error))) throw error
                 // The path may already have a new lock. Resolve the stale ID
@@ -376,11 +411,30 @@ class LockService {
         onProgress?.({ id: 'unlock-batch', label: result.failed.length || result.refreshError ? 'Unlock batch needs attention' : 'Files unlocked',
           status: result.failed.length || result.refreshError ? 'error' : 'done', progress: 100,
           current: work.length, total: work.length, detail: result.refreshError ?? `${result.unlocked.length} unlocked, ${result.failed.length} failed` })
+        this.logUnlockOutcome(repoPath, work.length, result)
         return result
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true })
       }
     })
+  }
+
+  /** The call itself succeeds even when files fail, so the log has to say which and why. */
+  private logUnlockOutcome(repoPath: string, total: number, result: BulkUnlockResult): void {
+    const summary = `Batch unlock in ${repoPath}: ${result.unlocked.length} of ${total} unlocked, ${result.failed.length} failed`
+    if (result.failed.length === 0 && !result.refreshError) { logService.info('lock.unlock-batch', summary); return }
+    const reasons = new Map<string, { count: number; example: string }>()
+    for (const { filePath, error } of result.failed) {
+      const reason = error.split(filePath).join('<file>').replace(/\b\d{4,}\b/g, '<id>').slice(0, 400)
+      const entry = reasons.get(reason)
+      if (entry) entry.count++
+      else reasons.set(reason, { count: 1, example: filePath })
+    }
+    const lines = [...reasons].sort((a, b) => b[1].count - a[1].count).slice(0, 10)
+      .map(([reason, { count, example }]) => `${count} × ${reason} (for example ${example})`)
+    if (reasons.size > lines.length) lines.push(`…and ${reasons.size - lines.length} other reasons`)
+    if (result.refreshError) lines.push(result.refreshError)
+    logService.warn('lock.unlock-batch', [summary, ...lines].join('\n'))
   }
 
   private async unlockFileWithToken(
@@ -594,26 +648,42 @@ class LockService {
       total = candidates.length
 
       let locked = 0, skipped = 0, failed = 0
-      for (let index = 0; index < candidates.length; index++) {
-        const filePath = candidates[index]
+      const authArgs = gitAuthArgs(token, remoteUrl)
+      const free = candidates.filter(file => !lockedPaths.has(file))
+      const api = free.length > LOCK_API_MIN_FILES ? await openLockApi(repoPath, authArgs) : null
+      const permissions = api ? await prepareUnlockPermissions(repoPath, free) : null
+      // Git LFS processes share one lock cache, so they still run one by one.
+      let cli: Promise<unknown> = Promise.resolve()
+      const lockOne = async (filePath: string) => {
+        const answer = await api?.lock(filePath)
+        if (answer?.kind === 'done') return permissions?.apply(filePath, true)
+        if (answer?.kind === 'refused') throw new Error(answer.message)
+        const run = cli.then(() => exec([...authArgs, 'lfs', 'lock', filePath], repoPath))
+        cli = run.catch(() => {})
+        await run
+      }
+      let next = 0, completed = 0
+      const worker = async () => { while (next < candidates.length) {
+        const filePath = candidates[next++]
         if (lockedPaths.has(filePath)) {
           skipped++
         } else {
           try {
-            await exec([...gitAuthArgs(token, remoteUrl), 'lfs', 'lock', filePath], repoPath)
+            await lockOne(filePath)
             acquired.push(filePath)
             locked++
           } catch {
             failed++
           }
         }
-        const completed = index + 1
+        completed++
         onProgress?.({
           id: 'lock-folder', label: 'Locking files', status: 'running',
           progress: Math.round(10 + (completed / Math.max(candidates.length, 1)) * 85),
           current: completed, total: candidates.length, detail: filePath,
         })
-      }
+      } }
+      await Promise.all(Array.from({ length: api ? UNLOCK_WORKERS : 1 }, worker))
       return { locked, skipped, failed }
     })
     // One listing after the batch confirms every new lock. Listing after each

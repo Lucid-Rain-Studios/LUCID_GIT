@@ -169,7 +169,7 @@ export function HunkStagingDialog({ repoPath, filePath, reverse = false, onClose
         {/* Body */}
         <div style={{ flex: 1, overflowY: 'auto', background: '#0d0f15' }}>
           {loading && (
-            <div style={{ padding: 20, fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#344057' }}>
+            <div style={{ padding: 20, fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#7b8499' }}>
               Loading diff…
             </div>
           )}
@@ -179,7 +179,7 @@ export function HunkStagingDialog({ repoPath, filePath, reverse = false, onClose
             </div>
           )}
           {!loading && !error && parsed.hunks.length === 0 && (
-            <div style={{ padding: 20, fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#344057' }}>
+            <div style={{ padding: 20, fontFamily: 'var(--lg-font-mono)', fontSize: 12, color: '#7b8499' }}>
               No diff for this file. The change may be binary, file-mode-only, or already staged.
             </div>
           )}

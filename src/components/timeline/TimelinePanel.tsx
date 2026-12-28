@@ -2088,16 +2088,16 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
 
         {/* Header */}
         <div style={{
-          display: 'flex', alignItems: 'center',
-          height: 32, paddingLeft: 12, paddingRight: 8, flexShrink: 0,
-          borderBottom: '1px solid #1e2436', background: '#0d0f15', gap: 5,
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap',
+          minHeight: 32, paddingLeft: 12, paddingRight: 8, flexShrink: 0,
+          borderBottom: '1px solid #1e2436', background: '#0d0f15', gap: '0 5px',
         }}>
-          <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#2a3040', letterSpacing: '0.1em', textTransform: 'uppercase', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {hiddenUsers.size > 0
-              ? `${displayedNodes.length} of ${totalLoaded} Commits`
-              : totalLoaded > 0 ? `${totalLoaded} Commits` : 'Commits'}
+          {/* The count goes above its label when narrow, and the buttons wrap before it is cut. */}
+          <span style={{ flex: '1 1 0', minWidth: 'min-content', lineHeight: 1.25, fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 600, color: '#8b96b8' }}>
+            {totalLoaded > 0 && <><span style={{ whiteSpace: 'nowrap' }}>{hiddenUsers.size > 0 ? `${displayedNodes.length} of ${totalLoaded}` : totalLoaded}</span>{' '}</>}
+            {totalLoaded === 0 ? 'Commits' : totalLoaded === 1 ? 'commit' : 'commits'}
           </span>
-          <div style={{ flex: 1 }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
           <ActionBtn
             onClick={toggleHistoryScope}
             size="sm"
@@ -2134,6 +2134,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
             title="Refresh history"
             style={{ height: 22, paddingLeft: 6, paddingRight: 6, fontSize: 12, flexShrink: 0 }}
           >{histLoading ? '…' : '↺'}</ActionBtn>
+          </div>
         </div>
 
         <div style={{ padding: '8px 10px', borderBottom: '1px solid #1e2436', background: '#0b0e16' }}>
@@ -2199,10 +2200,10 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
             </p>
           )}
           {histLoading && displayedNodes.length === 0 && (
-            <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '16px 12px' }}>Loading…</p>
+            <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', padding: '16px 12px' }}>Loading…</p>
           )}
           {!histLoading && nodes.length > 0 && displayedNodes.length === 0 && (
-            <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '16px 12px' }}>
+            <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', padding: '16px 12px' }}>
               No commits match the user filter.
             </p>
           )}
@@ -2363,7 +2364,7 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
               display: 'flex', alignItems: 'center', height: 30, paddingLeft: 12, paddingRight: 10,
               borderBottom: '1px solid #1e2436', background: '#0d0f15', flexShrink: 0,
             }}>
-              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#2a3040', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
                 Files changed
                 {!commitFilesLoading && commitFiles.length > 0 && (
                   <span style={{ marginLeft: 8, fontFamily: 'var(--lg-font-mono)', fontSize: 10, background: '#1a1f2e', color: '#3a4260', borderRadius: 8, padding: '1px 5px' }}>
@@ -2397,9 +2398,9 @@ export function TimelinePanel({ repoPath }: { repoPath: string }) {
             ) : (
             <div style={{ flex: 1, overflowY: 'auto' }}>
               {commitFilesLoading ? (
-                <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '12px 14px' }}>Loading…</p>
+                <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', padding: '12px 14px' }}>Loading…</p>
               ) : commitFiles.length === 0 ? (
-                <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#2a3040', padding: '12px 14px' }}>No file changes</p>
+                <p style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', padding: '12px 14px' }}>No file changes</p>
               ) : (
                 <p role="status" style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: 'var(--lg-text-secondary)', padding: '12px 14px' }}>No files match your search.</p>
               )}

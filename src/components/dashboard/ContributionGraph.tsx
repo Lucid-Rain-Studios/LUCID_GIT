@@ -143,7 +143,7 @@ export function ContributionGraph({ repoPath }: ContributionGraphProps) {
           <div style={{ display: 'grid', gridTemplateRows: '20px repeat(7, minmax(0, 1fr))', rowGap: 3, flexShrink: 0 }}>
             <span />
             {WEEKDAY_LABELS.map((label, i) => (
-              <span key={i} style={{ display: 'flex', alignItems: 'center', fontSize: 8, color: '#344057', fontFamily: 'var(--lg-font-ui)' }}>{label}</span>
+              <span key={i} style={{ display: 'flex', alignItems: 'center', fontSize: 8, color: '#7b8499', fontFamily: 'var(--lg-font-ui)' }}>{label}</span>
             ))}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 14, flex: 1, minWidth: 0 }}>
@@ -161,7 +161,7 @@ export function ContributionGraph({ repoPath }: ContributionGraphProps) {
         </div>
 
         {/* Legend */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 9, color: '#344057', flexShrink: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 9, color: '#7b8499', flexShrink: 0 }}>
           <span>{rangeLabel}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <span>Less</span>
@@ -214,7 +214,7 @@ function MonthGrid({ year, month, activity, todayKey, loading }: {
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
       <div style={{ height: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', fontSize: 11, flexShrink: 0 }}>
         <span style={{ fontWeight: 600, color: '#8a94a8', fontFamily: 'var(--lg-font-ui)' }}>{SHORT_MONTHS[month]} {year}</span>
-        <span style={{ fontSize: 10, color: '#344057', fontFamily: 'var(--lg-font-ui)' }}>
+        <span style={{ fontSize: 10, color: '#7b8499', fontFamily: 'var(--lg-font-ui)' }}>
           {loading ? 'loading…' : `${commitCount.toLocaleString()} commit${commitCount !== 1 ? 's' : ''}`}
         </span>
       </div>
@@ -262,7 +262,7 @@ function ContributionTooltip({ day }: { day: DayActivity }) {
         </div>
       </div>
       {day.count === 0 ? (
-        <div style={{ fontSize: 10, color: '#344057' }}>No activity</div>
+        <div style={{ fontSize: 10, color: '#7b8499' }}>No activity</div>
       ) : (
         <>
           <div style={{ fontSize: 10, color: '#5a6880', marginBottom: 2 }}>
@@ -286,7 +286,7 @@ function ContributionTooltip({ day }: { day: DayActivity }) {
                 </div>
               ))}
               {day.commits.length > 5 && (
-                <div style={{ fontSize: 9, color: '#344057', fontStyle: 'italic' }}>
+                <div style={{ fontSize: 9, color: '#7b8499', fontStyle: 'italic' }}>
                   +{day.commits.length - 5} more commit{day.commits.length - 5 !== 1 ? 's' : ''}
                 </div>
               )}

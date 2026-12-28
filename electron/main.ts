@@ -13,6 +13,7 @@ import { performanceService } from './services/PerformanceService'
 import { lockService } from './services/LockService'
 import { forecastService } from './services/ForecastService'
 import { shutdownGitProcesses, describeLiveGitProcesses } from './util/dugite-exec'
+import { fastRefreshService } from './services/FastRefreshService'
 import { shutdownRepoGate } from './util/repo-gate'
 import { logSessionEnvironment } from './util/diagnostics'
 import { showRecovery } from './services/RecoveryService'
@@ -374,6 +375,8 @@ app.whenReady().then(() => {
   performanceService.setActivityProbe(() => BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && !win.isMinimized()))
   performanceService.apply(settingsService.getAll())
   settingsService.onChange(next => performanceService.apply(next))
+  fastRefreshService.apply(settingsService.getAll())
+  settingsService.onChange(next => fastRefreshService.apply(next))
   performanceService.onChange(() => { lockService.reschedulePolling(); forecastService.reschedule() })
   createWindow()
 
@@ -395,6 +398,7 @@ app.on('before-quit', event => {
   quitting = true
   shutdownRepoGate()
   watcherService.unwatchAll()
+  fastRefreshService.closeAll()
   flushStatusTelemetry()
   // One owner waits for Git children and the existing bounded Offline write.
   // Repeated close/update requests cannot start another sweep or end the

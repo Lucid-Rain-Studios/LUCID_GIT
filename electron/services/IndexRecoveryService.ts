@@ -2,8 +2,12 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { execSafe, execWithStdin, withGitTimeout, preemptRepoReads, repoGitTasks, stopRepoGitTasks, gitOpActivity } from '../util/dugite-exec'
-import { withRepoSlot } from '../util/repo-gate'
+import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
 import type { IndexDiagnosis, IndexRepairResult, IndexRecoveryBlockers, IndexLockRecoveryResult, RecoveryIndexLock, RecoveryGitTask } from '../indexRecoveryTypes'
+
+/** Names this work in "repository is busy" messages and logs. */
+const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>, preemptReads?: (repoPath: string) => void): Promise<T> =>
+  claimRepoSlot(repo, kind, fn, preemptReads, 'index check or repair')
 
 const LIMIT = 128 * 1024 * 1024
 const hash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex')

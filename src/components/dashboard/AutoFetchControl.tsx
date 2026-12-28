@@ -90,7 +90,7 @@ export function AutoFetchControl({ repoPath, busy }: { repoPath: string; busy: S
         <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color: '#5a6880', whiteSpace: 'nowrap' }}>
           {countdown}
         </span>
-        <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057', whiteSpace: 'nowrap' }}>
+        <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499', whiteSpace: 'nowrap' }}>
           Last {formatFetchAgo(lastFetchAt, now)}
         </span>
       </div>

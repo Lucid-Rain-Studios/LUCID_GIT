@@ -25,6 +25,30 @@ type PanelRow =
   | { type: 'lock'; lock: Lock; first: boolean; last: boolean }
 
 const NO_STEPS: OperationStep[] = []
+const CONFIRM_FILES_SHOWN = 10
+const OWNERS_SHOWN = 4
+
+interface OwnerCount { key: string; name: string; count: number }
+
+function countByOwner(locks: Lock[]): OwnerCount[] {
+  const owners = new Map<string, OwnerCount>()
+  for (const { owner } of locks) {
+    const key = owner.login.toLowerCase()
+    const entry = owners.get(key)
+    if (entry) entry.count++
+    else owners.set(key, { key, name: owner.name, count: 1 })
+  }
+  return [...owners.values()]
+}
+
+/** "Alice 3, Bob 1 and 2 more owners" */
+function ownerSummary(owners: OwnerCount[], shown = OWNERS_SHOWN): string {
+  const names = owners.slice(0, shown).map(owner => `${owner.name} ${owner.count.toLocaleString()}`).join(', ')
+  const more = owners.length - shown
+  return more > 0 ? `${names} and ${more} more owner${more === 1 ? '' : 's'}` : names
+}
+
+const fileCount = (count: number) => `${count.toLocaleString()} file${count === 1 ? '' : 's'}`
 const bulkRowKey = (index: number) => index
 
 function timeAgoStr(iso: string): string {
@@ -163,7 +187,11 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
   [tab, selectableLocks, ownerGroups, expandedOwners, selectableLockIds])
 
 
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; owner?: OwnerGroup } | null>(null)
+  // The files the open menu acts on, fixed when it opens. Never the selection
+  // itself, which may have nothing to do with the row that was clicked.
+  const [menuLockIds, setMenuLockIds] = useState<Set<string>>(new Set())
+  const menuLocks = useMemo(() => selectableLocks.filter(lock => menuLockIds.has(lock.id)), [selectableLocks, menuLockIds])
   const isAnyUnlocking = unlocking !== null
 
   const clearContextMenu = () => setCtxMenu(null)
@@ -178,12 +206,46 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
       }
       return next
     })
+    // A Shift range must not start from a row chosen before the scope changed.
+    lastSelectedIdRef.current = null
+  }
+
+  const selectOnlyGroup = (locksInGroup: Lock[]) => {
+    setSelectedLockIds(new Set(locksInGroup.filter(lock => selectableLockIds.has(lock.id)).map(lock => lock.id)))
+    lastSelectedIdRef.current = null
+  }
+
+  const clearSelection = () => {
+    setSelectedLockIds(new Set())
+    lastSelectedIdRef.current = null
+  }
+
+  const selectedOwners = useMemo(() => countByOwner(selectedLocks), [selectedLocks])
+  // Selected files whose rows are not on show because their owner is collapsed.
+  const hiddenSelected = useMemo(() => {
+    if (tab === 'mine' || selectedLocks.length === 0) return 0
+    const visible = new Set(visibleSelectableLocks.map(lock => lock.id))
+    return selectedLocks.filter(lock => !visible.has(lock.id)).length
+  }, [tab, selectedLocks, visibleSelectableLocks])
+
+  // Right-click keeps a deliberate selection only when the clicked row is part
+  // of it; otherwise the clicked row becomes the selection.
+  const targetMenuAt = (lock: Lock) => {
+    if (!selectableLockIds.has(lock.id)) { setMenuLockIds(new Set()); return false }
+    if (selectedLockIds.has(lock.id)) setMenuLockIds(new Set(selectedLockIds))
+    else {
+      setSelectedLockIds(new Set([lock.id]))
+      setMenuLockIds(new Set([lock.id]))
+      lastSelectedIdRef.current = lock.id
+    }
+    return true
   }
 
   const groupSelections = useMemo(() => new Map(ownerGroups.map(group => {
     const eligible = group.locks.filter(lock => selectableLockIds.has(lock.id))
     const selected = eligible.filter(lock => selectedLockIds.has(lock.id)).length
     return [group.key, {
+      selected,
       checked: eligible.length > 0 && selected === eligible.length,
       indeterminate: selected > 0 && selected < eligible.length,
       disabled: eligible.length === 0,
@@ -231,30 +293,55 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
     lastSelectedIdRef.current = lock.id
   }
 
-  const doBulkUnlock = async () => {
-    if (selectedLocks.length === 0) return
-    const hasForce = selectedLocks.some(lock => !isGitHubLockOwner(lock, currentLogin))
-    if (hasForce) {
+  // Keys act only while focus is inside the lock list, so typing in the search
+  // box and other panels keep their own shortcuts.
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[data-index]')
+      if (!row) return
+      e.preventDefault()
+      const index = Number(row.dataset.index) + (e.key === 'ArrowDown' ? 1 : -1)
+      e.currentTarget.querySelector(`[data-index="${index}"]`)
+        ?.querySelector<HTMLElement>('[data-row-focus], [role="checkbox"]:not(:disabled)')?.focus()
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      if (visibleSelectableLocks.length > 0) setSelectedLockIds(new Set(visibleSelectableLocks.map(lock => lock.id)))
+    } else if (e.key === 'Escape') {
+      if (ctxMenu) clearContextMenu()
+      else if (selectedLockIds.size > 0) clearSelection()
+      else return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
+  const doBulkUnlock = async (targets: Lock[]) => {
+    if (targets.length === 0) return
+    const others = targets.filter(lock => !isGitHubLockOwner(lock, currentLogin))
+    if (others.length > 0) {
+      const files = targets.slice(0, CONFIRM_FILES_SHOWN).map(lock => `${lock.path} (${lock.owner.name})`)
+      const more = targets.length - files.length
       const ok = await dialog.confirm({
         title: 'Force unlock selected files',
-        message: `Force-unlock ${selectedLocks.length} selected file${selectedLocks.length === 1 ? '' : 's'}?`,
-        detail: 'This includes files owned by other users.',
+        message: `Force-unlock ${targets.length} selected file${targets.length === 1 ? '' : 's'}?`,
+        detail: `This includes files owned by other users.\nOwners: ${ownerSummary(countByOwner(targets), Infinity)}\n\n`
+          + files.join('\n') + (more > 0 ? `\n…and ${more.toLocaleString()} more` : ''),
         confirmLabel: 'Force Unlock',
         danger: true,
       })
       if (!ok) return
     }
     setUnlocking('__bulk__')
-    setBulkUnlock({ repoPath, paths: selectedLocks.map(lock => lock.path) })
+    setBulkUnlock({ repoPath, paths: targets.map(lock => lock.path) })
     try {
-      useOperationStore.getState().start(`Unlocking ${selectedLocks.length} file${selectedLocks.length === 1 ? '' : 's'}`)
-      const result = await unlockFiles(repoPath, selectedLocks.map(lock => {
+      useOperationStore.getState().start(`Unlocking ${targets.length} file${targets.length === 1 ? '' : 's'}`)
+      const result = await unlockFiles(repoPath, targets.map(lock => {
         const force = !isGitHubLockOwner(lock, currentLogin)
         return { filePath: lock.path, force, lockId: lock.id }
       }))
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result } : state)
       const failed = new Set(result.failed.map(item => item.filePath))
-      setSelectedLockIds(new Set(selectedLocks.filter(lock => failed.has(lock.path)).map(lock => lock.id)))
+      setSelectedLockIds(new Set(targets.filter(lock => failed.has(lock.path)).map(lock => lock.id)))
     } catch (e) {
       setBulkUnlock(state => state?.repoPath === repoPath ? { ...state, result: { unlocked: [], failed: state.paths.map(filePath => ({ filePath, error: String(e) })) } } : state)
       await dialog.alert({ title: 'Error', message: String(e) })
@@ -327,7 +414,10 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
 
   const mergedResolution = resolveRequest && resolveRequest.repoPath === repoPath ? resolveRequest : null
 
-  const graphMenu = useBlueprintFileMenu(repoPath, close => selectedLocks.length > 0 ? <AppRightSelectionItem label="Force Unlock Selected" disabled={isAnyUnlocking} onClick={() => { close(); void doBulkUnlock() }} /> : null)
+  const menuUnlockLabel = menuLocks.some(lock => !isGitHubLockOwner(lock, currentLogin))
+    ? `Force unlock ${fileCount(menuLocks.length)} (${ownerSummary(countByOwner(menuLocks))})…`
+    : `Unlock ${fileCount(menuLocks.length)}`
+  const graphMenu = useBlueprintFileMenu(repoPath, close => menuLocks.length > 0 ? <AppRightSelectionItem label={menuUnlockLabel} disabled={isAnyUnlocking} onClick={() => { close(); void doBulkUnlock(menuLocks) }} /> : null)
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#0d0f15', overflow: 'hidden', fontFamily: 'var(--lg-font-ui)' }}>
@@ -361,7 +451,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
           <div style={{ fontSize: 18, fontWeight: 700, color: '#c8d0e8', letterSpacing: '-0.03em', lineHeight: 1 }}>
             Locked Files
           </div>
-          <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#344057', marginTop: 4 }}>
+          <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', marginTop: 4 }}>
             {locks.length} lock{locks.length !== 1 ? 's' : ''} active across repository
           </div>
         </div>
@@ -448,11 +538,18 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 24px 0', flexShrink: 0 }}>
         <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#4a566a' }}>
-          {selectedLocks.length} selected · Shift+Click to multi-select
+          {selectedLocks.length} selected{tab === 'team' && selectedLocks.length > 0 && ` · ${ownerSummary(selectedOwners)}`}
+          {hiddenSelected > 0 && <span style={{ color: '#f5a832' }}> · {hiddenSelected.toLocaleString()} in collapsed groups</span>}
+          {' · '}Tick files to add them, Shift+Click for a range
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {selectedLocks.length > 0 && (
+            <ActionBtn onClick={clearSelection} disabled={isAnyUnlocking} size="sm" style={{ height: 26, fontSize: 11 }}>
+              Clear selection
+            </ActionBtn>
+          )}
           <ActionBtn
-            onClick={doBulkUnlock}
+            onClick={() => { void doBulkUnlock(selectedLocks) }}
             disabled={selectedLocks.length === 0 || isAnyUnlocking}
             size="sm"
             style={{ height: 26, fontSize: 11, fontWeight: 600 }}
@@ -529,8 +626,9 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
           key={tab} count={rows.length} getKey={rowKeyAt} measure size={index => rows[index].type === 'owner' ? 62 : 55}
           gap={tab === 'mine' ? 6 : 0} paddingStart={8} paddingEnd={24}
           style={{ flex: 1, minHeight: 0, padding: '0 24px' }}
-          onClick={clearContextMenu}
-          onContextMenu={e => { e.preventDefault(); if (selectedLocks.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY }) }}
+          onClick={clearContextMenu} onKeyDown={handleListKeyDown}
+          // Empty space names no file, so it offers nothing to unlock.
+          onContextMenu={e => { e.preventDefault(); clearContextMenu() }}
         >
           {index => {
             const row = rows[index]
@@ -548,10 +646,17 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                 {/* Owner header */}
                 <div
                   role="button"
+                  aria-expanded={!isCollapsed}
+                  data-row-focus
                   tabIndex={0}
                   onClick={() => toggleOwner(group.key)}
+                  onContextMenu={e => {
+                    e.preventDefault(); e.stopPropagation()
+                    setCtxMenu(selection.disabled ? null : { x: e.clientX, y: e.clientY, owner: group })
+                  }}
                   onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
+                    // The checkbox inside handles its own keys.
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault()
                       toggleOwner(group.key)
                     }
@@ -571,6 +676,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                     checked={selection.checked}
                     indeterminate={selection.indeterminate}
                     disabled={selection.disabled}
+                    label={`Select all locks of ${group.name}`}
                     onChange={checked => selectAllInGroup(group.locks, checked)}
                   />
                   <div style={{
@@ -588,9 +694,22 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
                       overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                     }}>{group.name}</div>
                     <div style={{
-                      fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057',
+                      fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499',
                     }}>{group.login}</div>
                   </div>
+                  {!selection.disabled && selectedLocks.length > selection.selected && (
+                    <button
+                      type="button"
+                      title={`Clear the other owners' files and select only ${group.name}'s`}
+                      onClick={e => { e.stopPropagation(); selectOnlyGroup(group.locks) }}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#8a94aa', fontSize: 11, textDecoration: 'underline', flexShrink: 0 }}
+                    >Select only this owner</button>
+                  )}
+                  {selection.selected > 0 && (
+                    <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#4a9eff', flexShrink: 0 }}>
+                      {selection.selected.toLocaleString()} selected
+                    </span>
+                  )}
                   <span style={{
                     fontFamily: 'var(--lg-font-mono)', fontSize: 10,
                     background: `${color}18`, color,
@@ -615,13 +734,22 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
             const { lock } = row
             const lockRow = (
               <LockRow
-                onContextMenu={e => { graphMenu.onContextMenu(e, lock.path); clearContextMenu() }}
+                onContextMenu={e => {
+                  const canUnlock = targetMenuAt(lock)
+                  clearContextMenu()
+                  graphMenu.onContextMenu(e, lock.path)
+                  // Unreal and localization files have their own menu, which includes the unlock action.
+                  if (e.isPropagationStopped()) return
+                  e.preventDefault(); e.stopPropagation()
+                  if (canUnlock) setCtxMenu({ x: e.clientX, y: e.clientY })
+                }}
                 lock={lock}
                 repoPath={repoPath}
                 currentLogin={currentLogin}
                 isAdmin={isAdmin}
                 unlocking={unlocking}
                 selected={selectedLockIds.has(lock.id)}
+                selectable={selectableLockIds.has(lock.id)}
                 onUnlock={doUnlock}
                 disableActions={isAnyUnlocking}
                 onSelect={(mods) => { if (selectableLockIds.has(lock.id)) toggleLockSelection(lock, mods) }}
@@ -644,16 +772,14 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
       )}
 
       {graphMenu.menu}
-      {ctxMenu && selectedLocks.length > 0 && (
+      {ctxMenu && (ctxMenu.owner || menuLocks.length > 0) && (
         <div
           style={{ position: 'fixed', left: ctxMenu.x, top: ctxMenu.y, zIndex: 50, background: '#131720', border: '1px solid #283047', borderRadius: 6, padding: 4 }}
           onMouseLeave={clearContextMenu}
         >
-          <button
-            onClick={() => { clearContextMenu(); void doBulkUnlock() }}
-            disabled={isAnyUnlocking}
-            style={{ display: 'block', width: '100%', textAlign: 'left', background: 'transparent', border: 'none', color: '#c8d0e8', padding: '6px 10px', cursor: 'pointer' }}
-          >Force Unlock Selected</button>
+          {ctxMenu.owner
+            ? <AppRightSelectionItem label={`Select only ${ctxMenu.owner.name}`} onClick={() => { selectOnlyGroup(ctxMenu.owner!.locks); clearContextMenu() }} />
+            : <AppRightSelectionItem label={menuUnlockLabel} disabled={isAnyUnlocking} onClick={() => { clearContextMenu(); void doBulkUnlock(menuLocks) }} />}
         </div>
       )}
     </div>
@@ -664,7 +790,7 @@ export function LockedFilesPanel({ repoPath, resolveRequest, onResolvedViewed }:
 
 function LockRow({
   lock, currentLogin, isAdmin, unlocking,
-  selected, disableActions, onUnlock, onSelect, onCopyPath, onShowInExplorer, onContextMenu,
+  selected, selectable, disableActions, onUnlock, onSelect, onCopyPath, onShowInExplorer, onContextMenu,
 }: {
   lock: Lock
   repoPath: string
@@ -672,6 +798,7 @@ function LockRow({
   isAdmin: boolean
   unlocking: string | null
   selected: boolean
+  selectable: boolean
   disableActions: boolean
   onUnlock: (lock: Lock, force: boolean) => void
   onSelect: (mods: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void
@@ -696,7 +823,15 @@ function LockRow({
 
   return (
     <div
-      tabIndex={0}
+      role="group"
+      aria-label={`${filename}, locked by ${lock.owner.name}`}
+      tabIndex={selectable ? -1 : 0}
+      data-row-focus={selectable ? undefined : true}
+      onKeyDown={e => {
+        if (e.key !== ' ' || e.target !== e.currentTarget || !selectable) return
+        e.preventDefault()
+        onSelect({ shiftKey: e.shiftKey, ctrlKey: true, metaKey: false })
+      }}
       onContextMenu={onContextMenu}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => { setHover(false) }}
@@ -713,12 +848,14 @@ function LockRow({
         position: 'relative',
       }}
     >
+      <AppCheckbox
+        checked={selected}
+        disabled={!selectable}
+        color="#4a9eff"
+        label={`Select ${lock.path}`}
+        onChange={(_, e) => onSelect({ shiftKey: e.shiftKey, ctrlKey: true, metaKey: false })}
+      />
       {/* Avatar */}
-      <div style={{
-        width: 14, height: 14, borderRadius: 3, flexShrink: 0,
-        border: selected ? '1px solid #4a9eff' : '1px solid #344057',
-        background: selected ? 'rgba(74,158,255,0.25)' : 'transparent',
-      }} />
       <div style={{
         width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
         background: `${color}18`, border: `1.5px solid ${color}44`,
@@ -731,7 +868,7 @@ function LockRow({
       {/* File info */}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          <FilePathText path={lock.path} style={{
+          <FilePathText path={lock.path} displayText={filename} style={{
             fontFamily: 'var(--lg-font-mono)', fontSize: 12.5, fontWeight: 500,
             color: lock.isGhost ? '#5a6880' : isOwn ? '#c8d0e8' : '#8a94aa',
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -765,18 +902,18 @@ function LockRow({
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 2 }}>
           {dir && (
             <span style={{
-              fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#344057',
+              fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#7b8499',
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1,
             }} title={dir}>{dir}/</span>
           )}
           {!dir && <span style={{ flex: 1 }} />}
-          <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10.5, color: '#4a566a', flexShrink: 0 }}>
+          <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10.5, color: '#8a94aa', flexShrink: 0 }}>
             {lock.owner.login}
           </span>
-          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#283047', flexShrink: 0 }}>
+          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#7b8499', flexShrink: 0 }}>
             ·
           </span>
-          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#283047', flexShrink: 0 }}>
+          <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#7b8499', flexShrink: 0 }}>
             {timeAgoStr(lock.lockedAt)}
           </span>
         </div>
@@ -869,7 +1006,7 @@ function EmptyState({ tab, hasSearch, onClearSearch }: {
               : 'No team locks'
           }
         </div>
-        <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11.5, color: '#283047', marginTop: 4 }}>
+        <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11.5, color: '#7b8499', marginTop: 4 }}>
           {hasSearch
             ? 'Try a different search term'
             : tab === 'mine'
@@ -896,7 +1033,7 @@ function StatChip({ label, value, color }: { label: string; value: number; color
       }}>{value}</span>
       <span style={{
         fontFamily: 'var(--lg-font-ui)', fontSize: 10.5,
-        color: '#344057', textTransform: 'uppercase', letterSpacing: '0.08em',
+        color: '#7b8499', textTransform: 'uppercase', letterSpacing: '0.08em',
       }}>{label}</span>
     </div>
   )

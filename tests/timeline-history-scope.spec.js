@@ -134,7 +134,7 @@ test('Timeline switches between HEAD history and fetched branches without mixing
     releaseGlobal()
     await expect.poll(() => page.evaluate(() => window.globalHistoryResponses)).toBe(1)
     blockGlobal = null
-    await expect(message('2 Commits')).toBeVisible()
+    await expect(message('2 commits')).toBeVisible()
     await expect(message('Team integration')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'Local', exact: true }).click()

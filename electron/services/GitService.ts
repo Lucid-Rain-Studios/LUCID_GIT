@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks'
 import { exec, execSafe, execWithProgress, execWithStdin, gitAuthArgs, withGitTimeout, gitOpActivity, waitForGitOpsToDrain, ProgressCallback } from '../util/dugite-exec'
 import { nulPaths, parseNameStatus, parseNumstat } from '../util/git-paths'
 import { pendingRefreshBarrier, withRepoSlot } from '../util/repo-gate'
+import { restoreIndexSizes } from '../util/index-sizes'
 import { beginStatusScan } from '../util/status-telemetry'
 import { assertSafeMergeCommit, clearMergeGuardAfterAbort, guardedMergeCommit, guardedMergeOperation, isMergeWriteFailure, logLeftoverBlockedMerge, mergeBlockedOperation, mergeBlockingReason } from '../util/merge-safety'
 import { authService } from './AuthService'
@@ -15,6 +16,7 @@ import { prepareUnlockPermissions } from '../util/unlock-permissions'
 import { runPull } from '../util/pull'
 import { canScopeCheckout, reconcile as reconcilePermissions, switchWithPermissions } from '../util/checkout-permissions'
 import { logService } from './LogService'
+import { fastRefreshService } from './FastRefreshService'
 import { logFailureContext } from '../util/diagnostics'
 import { parseGitLog, GIT_LOG_FORMAT } from '../util/git-log-parse'
 import { FileStatus, BranchInfo, CommitEntry, ChangelogEntry, ChangelogQuery, DiffContent, StashEntry, ContributorInfo, ConflictPreviewFile, SyncStatus, LFSStatus, LfsLockCacheFile, LfsLocksMaintenanceResult, SizeBreakdown, CleanupResult, BranchActivity, BranchDiffSummary, BranchDiffFile, PotentialMergeConflictReport, RepoSearchResult, BranchHealth, BranchHealthReport } from '../types'
@@ -464,8 +466,8 @@ class GitService {
 
   /** A monitor may follow a fresh scan. Never let a safety check consume a
    * monitor result or await a read queued behind its own write slot. */
-  status(repoPath: string, source = 'ipc'): Promise<FileStatus[]> {
-    const scan = this.scanStatus(repoPath, source)
+  status(repoPath: string, source = 'ipc', monitored = false): Promise<FileStatus[]> {
+    const scan = this.scanStatus(repoPath, source, monitored)
     if (source === 'ipc' || source === 'merge-overlap') {
       const key = path.resolve(repoPath).toLowerCase()
       this.panelScans.set(key, scan)
@@ -475,7 +477,7 @@ class GitService {
     return scan
   }
 
-  private async scanStatus(repoPath: string, source: string): Promise<FileStatus[]> {
+  private async scanStatus(repoPath: string, source: string, monitored = false): Promise<FileStatus[]> {
     // No `--no-optional-locks` here, deliberately. It stops git writing back
     // the index it just refreshed, so after a merge changes every file's stat
     // data each status re-hashes all of them through the LFS clean filter and
@@ -510,14 +512,17 @@ class GitService {
           // queued behind. Killing a slow scan throws away the index refresh
           // that would have made the next one fast, so the limit is generous;
           // a waiting write still pre-empts the scan after ten seconds.
-          return await withGitTimeout(() => execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath),
+          const normal = () => execSafe(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repoPath)
+          // Only refreshes of what is shown may use a fast refresh. Checks
+          // that guard an operation always look at every file.
+          return await withGitTimeout(() => monitored ? fastRefreshService.status(repoPath, normal) : normal(),
             STATUS_TIMEOUT_MS, 'git:status')
         } finally {
           release()
           if (this.statusTails.get(key) === tail) this.statusTails.delete(key)
         }
-      })
-      if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode})`)
+      }, undefined, 'git:status')
+      if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode}) in ${repoPath}. Git gave no reason.`)
       const files = parseStatus(stdout)
       // A positive hint can avoid a probe. Never use a cached negative to omit files.
       this.lastUntrackedRepo = files.some(f => f.indexStatus === '?') ? repoPath : undefined
@@ -538,7 +543,7 @@ class GitService {
         const { exitCode, stdout, stderr } = await execSafe([
           '--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...(chunk.length ? ['--', ...chunk] : ['--no-renames']),
         ], repoPath)
-        if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode})`)
+        if (exitCode !== 0) throw new Error(stderr || `git status failed (exit ${exitCode}) in ${repoPath}. Git gave no reason.`)
         for (const file of parseStatus(stdout)) files.set(file.path, file)
       }
       const wanted = new Set(paths.map(p => p.replace(/\\/g, '/').replace(/\/+$/, '')))
@@ -551,7 +556,23 @@ class GitService {
         for (let p = file.path.replace(/\/$/, ''); p; p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) if (wanted.has(p)) return true
         return false
       })
+    }, undefined, 'git:status-files')
+  }
+
+  /**
+   * Which of these files have any local change. Takes no repository slot and
+   * writes no index, so it is safe inside the lock queue, where a caller may
+   * already hold the slot.
+   */
+  async changedPathsUnguarded(repoPath: string, paths: string[]): Promise<Set<string>> {
+    const changed = new Set<string>()
+    await runInPathChunks([...new Set(paths)], async chunk => {
+      const { stdout } = await execWithStdin(
+        ['--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', ...chunk],
+        repoPath, '', { GIT_OPTIONAL_LOCKS: '0' })
+      for (const file of parseStatus(stdout)) changed.add(file.path)
     })
+    return changed
   }
 
   /** Read only selected tree entries; no asset downloads or working-tree scan. */
@@ -604,7 +625,7 @@ class GitService {
         await this.waitForFetch(repoPath)
         if ((this._statusGeneration.get(key) ?? 0) !== generation) return this.cachedStatus(repoPath)
       }
-      return this.panelScans.get(key) ?? this.status(repoPath, 'monitor')
+      return this.panelScans.get(key) ?? this.status(repoPath, 'monitor', true)
     }).then(value => {
       // A write finished while this scan ran, so its answer may predate that write.
       if ((this._statusGeneration.get(key) ?? 0) === generation) this._statusCache.set(key, { ts: Date.now(), value })
@@ -632,7 +653,7 @@ class GitService {
    * Records are `<mode> <sha> <stage>\t<path>`, one per conflict stage.
    */
   private unmergedPaths(repoPath: string): Promise<string[]> {
-    return withRepoSlot(repoPath, 'read', () => execSafe(['ls-files', '-u', '-z'], repoPath))
+    return withRepoSlot(repoPath, 'read', () => execSafe(['ls-files', '-u', '-z'], repoPath), undefined, 'conflict check')
       .then(res => {
         const paths = new Set<string>()
         for (const record of res.stdout.split('\0')) {
@@ -809,6 +830,7 @@ class GitService {
     const total = paths.length
     onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'running', current: 0, total })
     if (total > EXACT_UNSTAGE_MIN_PATHS && await this.unstageExact(repoPath, paths)) {
+      await this.keepIndexSizes(repoPath)
       onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'done', current: total, total })
       return
     }
@@ -821,7 +843,14 @@ class GitService {
       repoPath,
       `${paths.map(p => `:(literal)${p}`).join('\0')}\0`,
     )
+    await this.keepIndexSizes(repoPath)
     onProgress?.({ id: 'unstage', label: 'Unstaging files', status: 'done', current: total, total })
+  }
+
+  /** See restoreIndexSizes. It only makes later scans cheaper, so it never fails the operation. */
+  private async keepIndexSizes(repoPath: string): Promise<void> {
+    try { await restoreIndexSizes(repoPath) }
+    catch (error) { logService.warn('git.index', `File sizes were not restored in the index; scans stay slower until the next commit. ${String(error).slice(0, 300)}`) }
   }
 
   /**
@@ -1470,9 +1499,9 @@ class GitService {
     return nulPaths(diffRes.stdout)
   }
 
-  private async workingChangePaths(repoPath: string): Promise<string[]> {
+  private async workingChangePaths(repoPath: string, fresh: boolean): Promise<string[]> {
     const [status, ahead] = await Promise.all([
-      this.status(repoPath, 'working-changes').catch(() => [] as FileStatus[]),
+      (fresh ? this.status(repoPath, 'working-changes') : this.cachedStatus(repoPath)).catch(() => [] as FileStatus[]),
       this.aheadFilePaths(repoPath).catch(() => [] as string[]),
     ])
 
@@ -1483,7 +1512,9 @@ class GitService {
   }
 
   async potentialMergeConflicts(repoPath: string, mode: 'lightweight' | 'deep'): Promise<PotentialMergeConflictReport> {
-    const changedFiles = await this.workingChangePaths(repoPath)
+    // The automatic check is a hint, so it shares the monitors' scan. The check
+    // a user asks for reads the current state.
+    const changedFiles = await this.workingChangePaths(repoPath, mode === 'deep')
     const changedSet = new Set(changedFiles)
     const current = await this.currentBranch(repoPath)
     const branches = await this.branchList(repoPath)
@@ -2712,6 +2743,8 @@ ${lastError}` : '')
       if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(result.stderr || 'Unable to inspect the stash checkpoint.')
       return result.stdout.trim()
     }
+    // Another tool may have unstaged these files.
+    await this.keepIndexSizes(repoPath)
     phase?.('Checking stash checkpoint')
     const previous = await stashRef()
     const save = async (run: () => Promise<unknown>) => {
@@ -2795,11 +2828,13 @@ ${lastError}` : '')
   }
 
   async stashPop(repoPath: string, ref: string): Promise<void> {
-    await exec(['stash', 'pop', '--quiet', ref], repoPath)
+    try { await exec(['stash', 'pop', '--quiet', ref], repoPath) }
+    finally { await this.keepIndexSizes(repoPath) }
   }
 
   async stashApply(repoPath: string, ref: string): Promise<void> {
-    await exec(['stash', 'apply', '--quiet', ref], repoPath)
+    try { await exec(['stash', 'apply', '--quiet', ref], repoPath) }
+    finally { await this.keepIndexSizes(repoPath) }
   }
 
   async stashDrop(repoPath: string, ref: string): Promise<void> {
@@ -2984,10 +3019,12 @@ ${lastError}` : '')
   /** Merge targetBranch into HEAD. Throws if there are conflicts.
    *  Uses --no-ff to always create a merge commit, matching GitHub Desktop's
    *  default and the GitHub PR UI's "Create a merge commit" option. */
-  async merge(repoPath: string, targetBranch: string): Promise<void> {
+  async merge(repoPath: string, targetBranch: string, onProgress?: ProgressCallback): Promise<void> {
     const targetRef = await this.resolveBranchRef(repoPath, targetBranch)
+    // As in updateFromMain: Git reports checkout counts only above verbosity 2.
+    const args = onProgress ? ['-c', 'merge.verbosity=3', 'merge', '--no-ff', '--progress', targetRef] : ['merge', '--no-ff', targetRef]
     await guardedMergeOperation(repoPath, `merge ${targetRef}`, async () =>
-      this.runWithLfsRecovery(repoPath, await this.authenticatedArgs(repoPath, ['merge', '--no-ff', targetRef])))
+      this.runWithLfsRecovery(repoPath, await this.authenticatedArgs(repoPath, args), {}, onProgress))
   }
 
 

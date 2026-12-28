@@ -185,7 +185,7 @@ function SectionHeader({
   color,
 }: {
   label: string
-  count: number
+  count: number | string
   allChecked: boolean
   onToggleAll: () => void
   color: string
@@ -200,7 +200,7 @@ function SectionHeader({
       <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#8b94b0', textTransform: 'uppercase', letterSpacing: 0.5, flex: 1 }}>
         {label}
       </span>
-      <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#4e5870' }}>{count}</span>
+      <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#8b94b0' }}>{count}</span>
     </div>
   )
 }
@@ -400,7 +400,9 @@ export function FileTree({
 
   // Bulk action helpers
   const multiSelected = useMemo(() => multiPaths.size === 0 ? [] : allFlatFiles.filter(f => multiPaths.has(pathKey(f))), [allFlatFiles, multiPaths])
-  const allCommitSelected = useMemo(() => isDeferredStaging && staged.every(file => deferredStagePaths?.has(file.path)), [isDeferredStaging, staged, deferredStagePaths])
+  // Ticks only choose what the next commit includes; Git's index is not touched yet.
+  const commitSelectedCount = useMemo(() => isDeferredStaging ? staged.filter(file => deferredStagePaths?.has(file.path)).length : 0, [isDeferredStaging, staged, deferredStagePaths])
+  const allCommitSelected = isDeferredStaging && commitSelectedCount === staged.length
   const multiUnstaged = multiSelected.filter(f => !f.staged)
   const stageable = useMemo(() => unstaged.filter(f => canStage(f.path)), [unstaged, canStage])
   const multiStageable = multiUnstaged.filter(f => canStage(f.path))
@@ -624,7 +626,7 @@ export function FileTree({
             />
           ) : isDeferredStaging ? (
             <SectionHeader
-              label="Staged" count={staged.length}
+              label="Selected" count={`${commitSelectedCount} of ${staged.length}`}
               allChecked={allCommitSelected}
               onToggleAll={() => onSetDeferredStagePaths?.(allCommitSelected ? [] : staged.map(f => f.path))}
               color="#2ec573"

@@ -159,7 +159,7 @@ export function ChangelogPanel({ repoPath }: ChangelogPanelProps) {
         <div style={{ fontSize: 20, fontWeight: 700, color: '#c8d0e8', letterSpacing: '-0.03em', lineHeight: 1 }}>
           Changelog
         </div>
-        <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#344057', marginTop: 5 }}>
+        <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', marginTop: 5 }}>
           {repoName} · admin
         </div>
       </div>

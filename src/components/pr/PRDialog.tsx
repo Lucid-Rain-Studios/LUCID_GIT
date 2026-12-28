@@ -336,7 +336,7 @@ export function PRDialog() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {slug && (
-              <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057' }}>
+              <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499' }}>
                 {slug}
               </span>
             )}
@@ -388,7 +388,7 @@ export function PRDialog() {
 
             {/* Body */}
             <div style={{ marginBottom: 16 }}>
-              <Label>Description <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: '#283047' }}>— optional</span></Label>
+              <Label>Description <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: '#7b8499' }}>— optional</span></Label>
               <TextArea
                 value={body}
                 onChange={value => { touched.current.body = true; setBody(value) }}

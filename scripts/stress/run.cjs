@@ -2,6 +2,7 @@
 //
 //   node scripts/stress/run.cjs --files 10000 [--changed 10000] [--locks 9000]
 //        [--app <checkout with dist-electron and dist-renderer>] [--phases ui,storm,git]
+//        (add `mass` to release every own lock from Locked Files) [--mass-seconds 60]
 //        [--soak-minutes 30] [--out result.json]
 //
 // It never opens an existing repository, account, server or app profile.
@@ -224,6 +225,23 @@ async function main() {
       check('server holds the new lock', [...server.locks.values()].some(l => l.path === mine[0].path))
       await step('history of 500 commits', () => call('log', { limit: 500, all: true }))
       check('repository is intact', await git(repo, 'fsck', '--connectivity-only', '--no-dangling') !== null)
+    }
+
+    if (phases.has('mass')) {
+      // Release every own lock from the Locked Files button and keep using the app meanwhile.
+      await nav('Locked Files'); await page.getByText('My Locks').first().waitFor(); await painted()
+      const own = () => [...server.locks.values()].filter(l => l.owner.name === 'stress').length
+      const before = own(), limit = Number(args['mass-seconds'] ?? 600) * 1000
+      await step('unlock all my locks', async () => {
+        await page.getByRole('button', { name: 'Unlock All', exact: true }).click()
+        await page.getByRole('button', { name: 'Unlock All', exact: true }).last().click()
+        const at = Date.now(), waits = []
+        while (own() > 0 && Date.now() - at < limit) { const asked = Date.now(); await painted(); waits.push(Date.now() - asked); await sleep(250) }
+        const seconds = (Date.now() - at) / 1000, released = before - own()
+        if (own() === 0) await page.getByText(/Unlocked|unlocked|No locked files|haven.t locked/).first().waitFor()
+        result.mass = { before, released, seconds, perSecond: +(released / seconds).toFixed(1), worstPaintMs: Math.max(...waits), medianPaintMs: waits.sort((a, b) => a - b)[waits.length >> 1] }
+        say(JSON.stringify(result.mass))
+      }, limit + 60_000)
     }
 
     if (soakMinutes) {

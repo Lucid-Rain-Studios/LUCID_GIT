@@ -73,6 +73,7 @@ function choicesFor(row: SettingRow, current: unknown): Choice[] {
 
 export function PerformanceSettings() {
   const [values, setValues] = useState<Values>(valuesOf('medium'))
+  const [fastRefresh, setFastRefresh] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -86,6 +87,7 @@ export function PerformanceSettings() {
         autoFetchIntervalMinutes: settings.autoFetchIntervalMinutes,
         updateCheckIntervalMinutes: settings.updateCheckIntervalMinutes,
       })
+      setFastRefresh(settings.fastRefresh === true)
       setLoaded(true)
     }).catch(e => setError(`Could not load settings: ${String(e)}`))
   }
@@ -93,11 +95,15 @@ export function PerformanceSettings() {
 
   const save = (next: Values) => {
     setValues(next)
-    setSaved(false)
     const { autoFetchIntervalMinutes, updateCheckIntervalMinutes, ...performance } = next
+    write({ performance, autoFetchIntervalMinutes, updateCheckIntervalMinutes })
+  }
+
+  const write = (patch: Parameters<typeof ipc.settingsSave>[0]) => {
+    setSaved(false)
     // Writes are queued so a quick second change cannot be overtaken by the first.
     writes.current = writes.current
-      .then(() => ipc.settingsSave({ performance, autoFetchIntervalMinutes, updateCheckIntervalMinutes }))
+      .then(() => ipc.settingsSave(patch))
       .then(() => { setError(null); setSaved(true); window.dispatchEvent(new Event(SETTINGS_CHANGED_EVENT)) })
       .catch(e => { setError(`Could not save settings: ${String(e)}. Change a setting to retry.`) })
   }
@@ -156,6 +162,28 @@ export function PerformanceSettings() {
           })}
         </Section>
       ))}
+
+      <Section title="Large projects">
+        <Row
+          label="Fast refresh (experimental)"
+          hint="Refresh only the files Windows reports as changed instead of checking every file. Helps most when a large project is on a hard disk. After opening a project, staging, committing or switching branches, the next refresh still checks everything. Windows only."
+        >
+          <select
+            aria-label="Fast refresh (experimental)"
+            disabled={!loaded}
+            value={fastRefresh ? 'on' : 'off'}
+            onChange={e => {
+              const on = e.target.value === 'on'
+              setFastRefresh(on)
+              write({ fastRefresh: on })
+            }}
+            className={select}
+          >
+            <option value="off">Off</option>
+            <option value="on">On</option>
+          </select>
+        </Row>
+      </Section>
 
       <Section title="Always on, in every preset">
         <ul className="text-[10px] font-mono text-lg-text-secondary space-y-1 list-disc pl-4">

@@ -131,3 +131,40 @@ test('Locked Files: shift selection spans rows that are not on screen, groups ex
   await expect(rows().filter({ hasText: 'F03998.uasset' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Ann|Bob/ }).last()).toBeVisible()
 })
+
+test('lock checkboxes add to the selection and work from the keyboard, inside the list only', async () => {
+  await page.evaluate(() => window.showLocks())
+  const box = number => page.getByRole('checkbox', { name: `Select Content/Set${String(Math.floor(number / 50)).padStart(5, '0')}/F${String(number).padStart(5, '0')}.uasset`, exact: true })
+  const ticked = () => page.locator('[role=checkbox][aria-checked=true]').count()
+  const count = text => expect(page.getByText(text + ' selected ·')).toBeVisible()
+  // The title is the file name; its folder is listed once below.
+  await expect(page.getByText('F00000.uasset', { exact: true })).toBeVisible()
+  await box(0).click(); await box(2).click(); await count(2)
+  await box(0).click(); await count(1); await box(0).click()
+  await box(4).click({ modifiers: ['Shift'] }); await count(5)
+  await page.getByText('F00001.uasset', { exact: true }).click(); await count(1); expect(await ticked()).toBe(1)
+
+  await box(0).focus(); await page.keyboard.press('Space'); await count(2)
+  for (let i = 0; i < 40; i++) { await page.keyboard.press('ArrowDown'); await page.waitForTimeout(5) }
+  await expect(box(40)).toBeFocused(); await expect(box(40)).toBeInViewport()
+  await page.keyboard.press('Space'); await count(3)
+  await page.keyboard.press('ArrowUp'); await expect(box(39)).toBeFocused()
+
+  // Only the filtered locks are selected, and the search box keeps its own keys.
+  const search = page.getByRole('textbox')
+  await search.fill('Set00001/'); await search.press('Control+a'); await search.press('Escape')
+  await scrollTo(0); await expect(box(50)).toBeVisible(); await count(0)
+  await box(50).focus(); await page.keyboard.press('Control+a'); await count(50)
+  await search.fill(''); await count(50); await scrollTo(0)
+  await box(0).focus(); await page.keyboard.press('Escape'); await count(0)
+
+  await page.getByRole('button', { name: /^Team/ }).click()
+  const owner = page.locator('[data-index="0"] [role=button]')
+  await expect(owner).toHaveAttribute('aria-expanded', 'false')
+  await owner.focus(); await page.keyboard.press('Enter'); await expect(owner).toHaveAttribute('aria-expanded', 'true')
+  await page.keyboard.press('ArrowDown')
+  // Someone else's lock cannot be selected without admin rights, but it can still be reached and read.
+  await expect(page.locator('[data-index="1"] [role=group]')).toBeFocused()
+  await expect(page.locator('[data-index="1"] [role=checkbox]')).toBeDisabled()
+  await page.keyboard.press('Space'); await page.keyboard.press('Control+a'); await count(0)
+})

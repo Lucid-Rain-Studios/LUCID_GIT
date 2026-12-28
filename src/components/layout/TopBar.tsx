@@ -631,7 +631,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
                         padding: '9px 12px 7px',
                         borderBottom: '1px solid var(--lg-border)',
                       }}>
-                        <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 3 }}>
+                        <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 3 }}>
                           Current repository
                         </div>
                         <div style={{
@@ -663,7 +663,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
                       {recentRepos.filter(p => p !== repoPath).length > 0 && (
                         <>
                           <div style={{ height: 1, background: 'var(--lg-border)' }} />
-                          <div style={{ padding: '7px 12px 3px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+                          <div style={{ padding: '7px 12px 3px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
                             Recent
                           </div>
                           <div style={{ padding: '2px 0 4px' }}>
@@ -770,7 +770,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
               )}
             </>
           ) : (
-            <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 13, color: '#344057' }}>
+            <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 13, color: '#7b8499' }}>
               No repository open
             </span>
           )}
@@ -989,7 +989,7 @@ function LogoWordmark({ hasRepo, onClick }: { hasRepo: boolean; onClick: () => v
 
 function BranchGroupHeader({ label }: { label: string }) {
   return (
-    <div style={{ padding: '7px 12px 3px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+    <div style={{ padding: '7px 12px 3px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
       {label}
     </div>
   )
@@ -1053,7 +1053,7 @@ function BranchMenuItem({ name, current, remote, hasLocal, presence = [], onClic
 
       {/* Remote-only indicator */}
       {remote && !hasLocal && (
-        <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9, color: '#344057', flexShrink: 0 }}>
+        <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9, color: '#7b8499', flexShrink: 0 }}>
           remote
         </span>
       )}
@@ -1256,7 +1256,7 @@ function RepoMenuItem({
       </span>
       {shortcut && (
         <span className="lg-toolbar-badge lg-count-badge" style={{
-          fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#283047',
+          fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499',
           background: 'rgba(255,255,255,0.04)', border: '1px solid #1d2535',
           borderRadius: 4, padding: '1px 5px',
         }}>
@@ -1558,7 +1558,7 @@ function AccountMenu({ account, onSignOut }: { account: { userId: string; login:
         }}>
           {/* Git config section */}
           <div style={{ padding: '10px 12px 12px', borderBottom: '1px solid var(--lg-border)' }}>
-            <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8 }}>
+            <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8 }}>
               Global Git Config
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

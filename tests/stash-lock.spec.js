@@ -29,6 +29,7 @@ function fixture(intercept, overrides = {}) {
   }
   const service = component('electron/services/GitService.ts', {
     '../util/repo-gate': require(path.join(DIST, 'util/repo-gate')),
+    '../util/index-sizes': require(path.join(DIST, 'util/index-sizes')),
     './LogService': { logService: { warn: (...args) => warnings.push(args) } },
     '../util/dugite-exec': { ...runner, ...overrides,
       exec: (...args) => invoke('exec', ...args),

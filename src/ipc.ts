@@ -472,6 +472,8 @@ export interface AppSettings {
   performance?: PerformanceSettings
   /** Terminal id from listTerminals(), or 'auto' to use the first installed one. */
   preferredTerminal?: string
+  /** Scan only files Windows reported as changed. */
+  fastRefresh?: boolean
 }
 
 /** A terminal emulator Lucid Git can launch, and whether it's installed. */
@@ -713,6 +715,8 @@ export interface LucidGitAPI {
   reportMergeWindowProgress: (progress: import('../electron/mergeWindowTypes').MergeWindowProgress | null, hide?: boolean) => Promise<void>
   showMergeWindow: () => Promise<void>
   onMergeWindowProgress: (cb: (progress: import('../electron/mergeWindowTypes').MergeWindowProgress | null, context: import('../electron/mergeWindowTypes').MergeWindowContext) => void) => () => void
+  reportMergeWindowOperation: (operation: import('../electron/mergeWindowTypes').MergeWindowOperation) => Promise<void>
+  onMergeWindowOperation: (cb: (operation: import('../electron/mergeWindowTypes').MergeWindowOperation | null) => void) => () => void
   closeMergeWindow: () => Promise<void>
   onMergeWindowCloseRequest: (cb: () => void) => () => void
   onMergeWindowClosed: (cb: (repoPath: string) => void) => () => void
@@ -846,7 +850,7 @@ export interface LucidGitAPI {
 
   // Notifications + webhooks
   notificationList: (repoPath: string) => Promise<AppNotification[]>
-  notificationMarkRead: (id: number) => Promise<void>
+  notificationMarkRead: (id: number | number[]) => Promise<void>
   notificationClearAll: () => Promise<void>
   notifyDesktop: (request: DesktopNotifyRequest) => Promise<void>
   webhookTest: (url: string) => Promise<boolean>
@@ -1035,6 +1039,18 @@ function logRendererEvent(source: string, message: string, detail?: unknown): vo
   window.lucidGit.logRendererEvent(source, message, detail).catch(() => {})
 }
 
+/**
+ * Electron wraps every main-process error as "Error invoking remote method
+ * 'channel': Error: …". The channel is already in the log, and in front of the
+ * user the wrapper only hides the sentence that says what went wrong.
+ */
+function withoutIpcPrefix(error: unknown): unknown {
+  if (error instanceof Error) {
+    error.message = error.message.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )*/, '')
+  }
+  return error
+}
+
 // Merge resolution may span several writes. Keep competing renderer actions
 // out between steps while leaving read-only browsing usable.
 const mergeConflictingCalls = new Set([
@@ -1093,7 +1109,7 @@ function wrapApi<T extends LucidGitAPI>(api: T, owner?: 'pr' | 'background'): T 
               observe(error, true)
               // The main process already noted a cancellation at INFO; logging it again here would add an error.
               if (!isCancellation(error)) logRendererEvent(`renderer.ipc.${String(key)}`, `IPC call failed: ${describeUnknown(error)}`, { args, error })
-              throw error
+              throw withoutIpcPrefix(error)
             }).finally(finish)
           }
           finish()

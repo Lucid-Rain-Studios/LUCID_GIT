@@ -2,6 +2,7 @@ import { pollWhileVisible } from '@/lib/visiblePolling'
 import React, { useState, useRef, useEffect } from 'react'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
+import { useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { useAuthStore } from '@/stores/authStore'
 import { currentFetch, useFetchActivity } from '@/lib/fetchActivity'
 import { useDialogStore } from '@/stores/dialogStore'
@@ -18,18 +19,35 @@ const ROLE_OPTIONS: { value: RepoPermission | null; label: string; description: 
 
 const ROLE_LABELS: Record<string, string> = { admin: 'Admin', write: 'Collaborator', read: 'Read-only' }
 
+function CopyError({ text }: { text: string }) {
+  const [label, setLabel] = useState('Copy error')
+  return (
+    <button type="button" style={{ color: 'inherit', textDecoration: 'underline' }}
+      onClick={() => { void navigator.clipboard.writeText(text).then(() => setLabel('Copied'), () => setLabel('Could not copy')) }}
+    >{label}</button>
+  )
+}
+
 export function StatusBar() {
   const currentBranch = useRepoStore(s => s.currentBranch)
   const repoPath = useRepoStore(s => s.repoPath)
   const fetchBusy = !!useFetchActivity(repoPath)
-  const isRunning = useOperationStore(s => s.isRunning)
-  const label = useOperationStore(s => s.label)
-  const latestStep = useOperationStore(s => s.latestStep)
-  const startedAt = useOperationStore(s => s.startedAt)
-  const feedback = useOperationStore(s => s.feedback)
+  const ownRunning = useOperationStore(s => s.isRunning)
+  const ownLabel = useOperationStore(s => s.label)
+  const ownStep = useOperationStore(s => s.latestStep)
+  const ownStartedAt = useOperationStore(s => s.startedAt)
+  const ownFeedback = useOperationStore(s => s.feedback)
+  // Work in the separate Merge window shows here too, ahead of this window's own.
+  const mergeOperation = useMergeWindowStore(s => s.operation)
+  const { isRunning, label, latestStep, startedAt, feedback: latestFeedback } = mergeOperation && (mergeOperation.isRunning || !ownRunning)
+    ? mergeOperation
+    : { isRunning: ownRunning, label: ownLabel, latestStep: ownStep, startedAt: ownStartedAt, feedback: ownFeedback }
   const { repoPermissions, permissionFetching, fetchRepoPermission, viewAsRole, setViewAsRole } = useAuthStore()
   const [roleMenuOpen, setRoleMenuOpen] = useState(false)
-  const [detailsOpen, setDetailsOpen] = useState(false)
+  // Results leave the bar after a few seconds; one opened for reading stays.
+  const [opened, setOpened] = useState<typeof latestFeedback>(null)
+  const feedback = latestFeedback ?? opened
+  const detailsOpen = !isRunning && !!feedback && opened === feedback
   const [clock, setClock] = useState(Date.now())
   const roleMenuRef = useRef<HTMLDivElement>(null)
 
@@ -53,7 +71,9 @@ export function StatusBar() {
     return pollWhileVisible(() => setClock(Date.now()), 1_000)
   }, [isRunning])
 
-  useEffect(() => setDetailsOpen(false), [feedback])
+  useEffect(() => {
+    if (isRunning || latestFeedback) setOpened(current => current === latestFeedback ? current : null)
+  }, [isRunning, latestFeedback])
 
   const realPermission  = repoPath ? repoPermissions[repoPath] : undefined
   const isRealAdmin     = realPermission === 'admin'
@@ -137,7 +157,8 @@ export function StatusBar() {
       position: 'relative', display: 'flex', flexDirection: 'column',
       background: 'var(--lg-bg-secondary)',
       borderTop: '1px solid var(--lg-border)',
-      flexShrink: 0, overflow: 'visible', zIndex: 10,
+      // Open details must stay clear of the progress cards above the bar (650).
+      flexShrink: 0, overflow: 'visible', zIndex: detailsOpen ? 660 : 10,
     }}>
       {/* Progress strip */}
       <div style={{ height: 2, width: '100%', background: '#141924', overflow: 'hidden' }}>
@@ -168,7 +189,7 @@ export function StatusBar() {
               {currentBranch}
             </span>
           ) : (
-            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color: '#283047' }}>
+            <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color: '#7b8499' }}>
               {repoPath ? 'No branch' : 'No repository'}
             </span>
           )}
@@ -178,7 +199,7 @@ export function StatusBar() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           {repoPath && (
             permissionFetching[repoPath]
-              ? <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#283047' }}>checking…</span>
+              ? <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#7b8499' }}>checking…</span>
               : isRealAdmin
                 ? (
                   <div ref={roleMenuRef} style={{ position: 'relative' }}>
@@ -253,7 +274,7 @@ export function StatusBar() {
           ) : feedback ? (
             <div style={{ position: 'relative' }}>
               <button
-                onClick={() => feedback.kind === 'error' && setDetailsOpen(v => !v)}
+                onClick={() => feedback.kind === 'error' && setOpened(detailsOpen ? null : feedback)}
                 title={feedback.details}
                 style={{
                   border: 'none', background: 'transparent', padding: 0,
@@ -273,6 +294,10 @@ export function StatusBar() {
                   fontFamily: 'var(--lg-font-mono)', fontSize: 10, lineHeight: 1.45, zIndex: 120,
                 }}>
                   {feedback.details}
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 10, color: '#a2abc0' }}>
+                    <CopyError key={feedback.details} text={`Lucid Git ${__APP_VERSION__}\n${feedback.text}\n${feedback.details}`} />
+                    <span>Bug Logs has the full record.</span>
+                  </div>
                 </div>
               )}
             </div>

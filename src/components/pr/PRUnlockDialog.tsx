@@ -232,7 +232,7 @@ function EmptyRow({ text }: { text: string }) {
   return (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14,
-      fontSize: 11.5, color: '#344057',
+      fontSize: 11.5, color: '#7b8499',
     }}>
       <span style={{ color: '#2dbd6e', fontSize: 12 }}>✓</span>
       {text}

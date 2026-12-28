@@ -56,4 +56,7 @@ test('only superseded review work counts as a cancellation', () => {
   expect(isCancellation(new Error('Timed out waiting for repository read access. Retry after the current operation finishes.'))).toBe(false)
   expect(isCancellation(new Error('Blueprint review cancelled by the build step failing'))).toBe(false)
   expect(isCancellation(undefined)).toBe(false)
+  // Work stopped by closing the app: from the Git runner and from the repository queue.
+  expect(isCancellation(new Error('Lucid Git is shutting down. Git command was cancelled.'))).toBe(true)
+  expect(isCancellation(new Error('Lucid Git is shutting down. Repository work was cancelled.'))).toBe(true)
 })

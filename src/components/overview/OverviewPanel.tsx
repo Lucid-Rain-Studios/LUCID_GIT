@@ -197,9 +197,9 @@ function StatusChip({
 function Metric({ label, value, color, sub }: { label: string; value: string | number; color: string; sub?: string }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700, color: '#344057', letterSpacing: '0.1em', textTransform: 'uppercase' }}>{label}</span>
+      <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700, color: '#7b8499', letterSpacing: '0.1em', textTransform: 'uppercase' }}>{label}</span>
       <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 21, fontWeight: 700, color, lineHeight: 1, textShadow: `0 0 20px ${color}40` }}>{value}</span>
-      {sub && <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#344057', marginTop: 1 }}>{sub}</span>}
+      {sub && <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499', marginTop: 1 }}>{sub}</span>}
     </div>
   )
 }
@@ -220,7 +220,7 @@ function SizeCard({
   if (!size) return (
     <Card title="Repository Size" icon={<SizeCardIcon />} accentColor="#a27ef0">
       <div style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>
+        <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>
           {sizeLoading ? 'Measuring…' : 'Size data not measured'}
         </span>
         <Btn label="Refresh" onClick={onRefresh} loading={sizeLoading} disabled={sizeLoading} color="#a27ef0" />
@@ -260,7 +260,7 @@ function SizeCard({
             <div key={b.label}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                 <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#5a6880' }}>{b.label}</span>
-                <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#344057' }}>{fmtBytes(b.bytes)}</span>
+                <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499' }}>{fmtBytes(b.bytes)}</span>
               </div>
               <div style={{ height: 4, background: 'rgba(255,255,255,0.05)', borderRadius: 2 }}>
                 <div style={{
@@ -302,7 +302,7 @@ function ActivityCard({ activity, onNavigate }: { activity: BranchActivity[]; on
       style={{ height: COMMITS_HEIGHT + 34 }}
     >
       {activity.length === 0 ? (
-        <div style={{ padding: '16px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>
+        <div style={{ padding: '16px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>
           No recent branch activity
         </div>
       ) : (
@@ -332,7 +332,7 @@ function ActivityCard({ activity, onNavigate }: { activity: BranchActivity[]; on
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
                     <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#4a9eff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 130 }}>{branch}</span>
-                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#344057', flexShrink: 0 }}>{timeAgoStr(item.date)}</span>
+                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499', flexShrink: 0 }}>{timeAgoStr(item.date)}</span>
                   </div>
                   <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#5a6880', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {item.message}
@@ -360,7 +360,7 @@ function CommitsCard({ commits, onNavigate }: { commits: CommitEntry[]; onNaviga
       style={{ height: COMMITS_HEIGHT + 34 }}
     >
       {commits.length === 0 ? (
-        <div style={{ padding: '16px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>No commits yet</div>
+        <div style={{ padding: '16px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>No commits yet</div>
       ) : (
         <div style={{ overflowY: 'auto', height: COMMITS_HEIGHT }}>
           {commits.map(c => {
@@ -402,10 +402,10 @@ function CommitsCard({ commits, onNavigate }: { commits: CommitEntry[]; onNaviga
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#5a6880' }}>{c.author}</span>
-                    <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057' }}>{timeAgoMs(c.timestamp)}</span>
+                    <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499' }}>{timeAgoMs(c.timestamp)}</span>
                   </div>
                 </div>
-                <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#344057', flexShrink: 0 }}>
+                <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10, color: '#7b8499', flexShrink: 0 }}>
                   {c.hash.slice(0, 7)}
                 </span>
               </div>
@@ -468,7 +468,7 @@ function AdminPRsCard({ prs, ghSlug, repoPath, loading, error, onRefresh }: {
               />
             </div>
           ) : !ghSlug ? (
-            <div style={{ padding: '14px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>
+            <div style={{ padding: '14px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>
               No GitHub remote configured
             </div>
           ) : error ? (
@@ -495,13 +495,13 @@ function AdminPRsCard({ prs, ghSlug, repoPath, loading, error, onRefresh }: {
               </details>
             </div>
           ) : loading && visiblePRs.length === 0 ? (
-            <div style={{ padding: '14px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>
+            <div style={{ padding: '14px 14px', fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>
               Loading pull requests…
             </div>
           ) : visiblePRs.length === 0 ? (
             <div style={{ padding: '14px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ color: '#2dbd6e', fontSize: 14 }}>✓</span>
-              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#344057' }}>
+              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#7b8499' }}>
                 {Object.keys(pendingPRs).length > 0 ? 'Updating pull requests…' : 'No open pull requests'}
               </span>
             </div>
@@ -531,11 +531,11 @@ function AdminPRsCard({ prs, ghSlug, repoPath, loading, error, onRefresh }: {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
                     <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#4a9eff' }}>{pr.headBranch}</span>
                     <span style={{ fontSize: 9.5, color: '#283047' }}>→</span>
-                    <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#344057' }}>{pr.baseBranch}</span>
+                    <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 9.5, color: '#7b8499' }}>{pr.baseBranch}</span>
                     <span style={{ color: '#283047', fontSize: 9.5 }}>·</span>
-                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#344057' }}>{pr.author}</span>
+                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499' }}>{pr.author}</span>
                     <span style={{ color: '#283047', fontSize: 9.5 }}>·</span>
-                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#344057' }}>{timeAgoStr(pr.updatedAt)}</span>
+                    <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499' }}>{timeAgoStr(pr.updatedAt)}</span>
                     {pr.draft && (
                       <span style={{
                         fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 600,
@@ -781,14 +781,14 @@ export function OverviewPanel({ repoPath, onNavigate, onRefresh }: OverviewPanel
               <svg width="10" height="10" viewBox="0 0 12 12" fill="none"><circle cx="3" cy="3" r="2" stroke="#4a9eff" strokeWidth="1.2"/><circle cx="3" cy="9" r="2" stroke="#4a9eff" strokeWidth="1.2"/><path d="M3 5v2M9 6c0-1.7-1.3-3-3-3" stroke="#4a9eff" strokeWidth="1.1" strokeLinecap="round"/></svg>
               <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#4a9eff' }}>{branch || '—'}</span>
               <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#1e2a3a' }}>·</span>
-              <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color: '#283047', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color: '#7b8499', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {repoPath}
               </span>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {lastUpdate && (
-              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#283047' }}>
+              <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 11, color: '#7b8499' }}>
                 {timeAgoMs(lastUpdate)}
               </span>
             )}

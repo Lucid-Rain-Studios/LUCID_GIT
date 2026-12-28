@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 
 interface AppCheckboxProps {
   checked: boolean
-  onChange: (checked: boolean) => void
+  onChange: (checked: boolean, event: React.MouseEvent) => void
   color?: string
   disabled?: boolean
   size?: number
@@ -34,7 +34,7 @@ export function AppCheckbox({
       disabled={disabled}
       onClick={e => {
         e.stopPropagation()
-        if (!disabled) onChange(!checked)
+        if (!disabled) onChange(!checked, e)
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -44,7 +44,7 @@ export function AppCheckbox({
         height: size,
         borderRadius: 3,
         flexShrink: 0,
-        border: `1.5px solid ${checked ? color : hover ? '#2f3a54' : '#252d42'}`,
+        border: `1.5px solid ${checked ? color : hover ? '#8b94b0' : '#5a6485'}`,
         background: checked ? `${color}22` : hover ? '#242a3d' : 'transparent',
         display: 'flex',
         alignItems: 'center',

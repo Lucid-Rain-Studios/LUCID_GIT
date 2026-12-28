@@ -90,7 +90,7 @@ function fileStatusLabel(f: FileStatus): { char: string; color: string } {
     if (f.indexStatus === 'D') return { char: 'D', color: '#e84040' }
     return { char: 'M', color: '#4a9eff' }
   }
-  if (f.workingStatus === '?') return { char: '?', color: '#344057' }
+  if (f.workingStatus === '?') return { char: '?', color: '#7b8499' }
   if (f.workingStatus === 'D') return { char: 'D', color: '#e84040' }
   return { char: 'M', color: '#f5a832' }
 }
@@ -260,7 +260,7 @@ export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
           <div style={{ fontSize: 20, fontWeight: 700, color: '#c8d0e8', letterSpacing: '-0.03em', lineHeight: 1 }}>
             {greeting()}{currentLogin ? `, ${parseFirstName(currentLogin)}` : ''}
           </div>
-          <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#344057', marginTop: 5 }}>
+          <div style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 11, color: '#7b8499', marginTop: 5 }}>
             {currentBranch || 'no branch'} · {repoName}
           </div>
         </div>
@@ -370,7 +370,7 @@ export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
 
 // ── Daily Flow Strip ──────────────────────────────────────────────────────────
 
-type StepState = 'done' | 'warn' | 'action' | 'neutral'
+type StepState = 'done' | 'warn' | 'action' | 'neutral' | 'pending'
 
 interface FlowStepBtn {
   label: string; color?: string; disabled: boolean; disabledReason?: string | null; onClick: () => void
@@ -484,9 +484,9 @@ function DailyFlowStrip({
           : possibleConflictCount > 0
             ? `${possibleConflictCount} branch${possibleConflictCount !== 1 ? 'es' : ''} touched your changed files`
             : changedFileCount > 0
-              ? `${changedFileCount} changed file${changedFileCount !== 1 ? 's' : ''}; no branch overlap found`
+              ? `${changedFileCount} changed file${changedFileCount !== 1 ? 's' : ''}; ${conflictReport ? 'no branch overlap found' : 'not compared with other branches yet'}`
               : 'No local or unpushed changes to compare',
-      state: possibleConflictCount > 0 ? 'warn' : changedFileCount > 0 ? 'done' : 'neutral',
+      state: conflictChecking ? 'pending' : possibleConflictCount > 0 ? 'warn' : conflictReport && changedFileCount > 0 ? 'done' : 'neutral',
       btns: [
         { label: conflictChecking === 'deep' ? 'Checking...' : 'In-depth Check', color: possibleConflictCount > 0 ? '#e84545' : undefined, disabled: !!conflictChecking, disabledReason: 'Conflict check already running', onClick: onDeepConflictCheck },
         ...(staged + unstaged > 0 ? [{ label: 'View Changes', disabled: false, onClick: onGoChanges }] : []),
@@ -521,7 +521,8 @@ function DailyFlowStrip({
 
 function FlowStep({ step }: { step: FlowStepDef }) {
   const stateStyle: Record<StepState, { dot: string; accent: string; glow: string; bg: string }> = {
-    neutral: { dot: '#252e42', accent: '#5a6880', glow: 'transparent',           bg: 'transparent' },
+    pending: { dot: '#7b8499', accent: '#8a94aa', glow: 'transparent',           bg: 'transparent' },
+    neutral: { dot: '#252e42', accent: '#8a94aa', glow: 'transparent',           bg: 'transparent' },
     done:    { dot: '#2dbd6e', accent: '#2dbd6e', glow: 'rgba(45,189,110,0.08)', bg: 'rgba(45,189,110,0.03)' },
     warn:    { dot: '#f5a832', accent: '#f5a832', glow: 'rgba(245,168,50,0.08)', bg: 'rgba(245,168,50,0.04)' },
     action:  { dot: '#4a9eff', accent: '#4a9eff', glow: 'rgba(74,158,255,0.08)', bg: 'rgba(74,158,255,0.03)' },
@@ -538,12 +539,12 @@ function FlowStep({ step }: { step: FlowStepDef }) {
           background: highlighted ? `${s.dot}22` : '#151b27',
           border: `1.5px solid ${highlighted ? `${s.dot}66` : '#1d2535'}`,
           fontFamily: 'var(--lg-font-mono)', fontSize: 9, fontWeight: 700,
-          color: highlighted ? s.dot : '#2a3348',
+          color: highlighted ? s.dot : '#7b8499',
           boxShadow: highlighted ? `0 0 8px ${s.dot}44` : 'none',
         }}>
-          {step.state === 'done' ? '✓' : step.n}
+          {step.state === 'done' ? '✓' : step.state === 'pending' ? '…' : step.n}
         </div>
-        <span style={{ fontSize: 12.5, fontWeight: highlighted ? 600 : 500, color: highlighted ? s.accent : '#5a6880', letterSpacing: '-0.01em' }}>
+        <span style={{ fontSize: 12.5, fontWeight: highlighted ? 600 : 500, color: s.accent, letterSpacing: '-0.01em' }}>
           {step.label}
         </span>
       </div>
@@ -551,7 +552,7 @@ function FlowStep({ step }: { step: FlowStepDef }) {
       {/* No truncation — text wraps freely */}
       <div style={{
         fontFamily: 'var(--lg-font-mono)', fontSize: 9.5,
-        color: highlighted ? `${s.accent}99` : '#283047',
+        color: step.state === 'neutral' || step.state === 'pending' ? '#7b8499' : `${s.accent}bb`,
         marginBottom: step.btns?.length ? 10 : 2, marginLeft: 27, lineHeight: 1.5,
       }}>
         {step.sub}
@@ -768,7 +769,7 @@ function LocalChangesCard({ repoPath, files, staged, unstaged, onNavigate }: {
         {total === 0 ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ color: '#2dbd6e', fontSize: 12 }}>✓</span>
-            <span style={{ fontSize: 11.5, color: '#344057' }}>Working directory clean</span>
+            <span style={{ fontSize: 11.5, color: '#7b8499' }}>Working directory clean</span>
           </div>
         ) : (
           <VirtualRows count={files.length} getKey={fileKey} size={20} gap={2} measure style={{ flex: 1, minHeight: 0 }}>
@@ -894,7 +895,7 @@ function LocksCard({ locks, currentLogin, repoPath, unlockFile, isAdmin }: {
         <div style={{ padding: '10px 14px', flex: 1, minHeight: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {!needle && <span style={{ color: '#2dbd6e', fontSize: 12 }}>✓</span>}
-            <span style={{ fontSize: 11.5, color: '#344057' }}>
+            <span style={{ fontSize: 11.5, color: '#7b8499' }}>
               {needle ? 'No locks match the filter' : tab === 'mine' ? 'No files locked by you' : 'No team locks'}
             </span>
           </div>
@@ -920,7 +921,7 @@ function LocksCard({ locks, currentLogin, repoPath, unlockFile, isAdmin }: {
                 }}>{initials(lock.owner.name)}</div>
                 <div style={{ flex: 1, overflow: 'hidden', minWidth: 0 }}>
                   <FilePathText path={lock.path} style={{ display: 'block', fontFamily: 'var(--lg-font-mono)', fontSize: 10.5, color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} />
-                  <div style={{ fontSize: 10, color: '#344057', fontFamily: 'var(--lg-font-mono)' }}>
+                  <div style={{ fontSize: 10, color: '#7b8499', fontFamily: 'var(--lg-font-mono)' }}>
                     {lock.owner.login} · {timeAgoStr(lock.lockedAt)}
                   </div>
                 </div>
@@ -988,20 +989,20 @@ function PRsCard({ ghSlug }: { ghSlug: string | null }) {
       <div style={{ padding: '10px 14px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
         {!ghSlug ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 0' }}>
-            <span style={{ fontSize: 11.5, color: '#344057', fontFamily: 'var(--lg-font-ui)' }}>No GitHub remote detected</span>
+            <span style={{ fontSize: 11.5, color: '#7b8499', fontFamily: 'var(--lg-font-ui)' }}>No GitHub remote detected</span>
           </div>
         ) : error ? (
           <div style={{ padding: '4px 0', fontSize: 12, color: '#e84545', fontFamily: 'var(--lg-font-ui)' }}>
             {error}
           </div>
         ) : loading && prs.length === 0 ? (
-          <div style={{ padding: '4px 0', fontSize: 12, color: '#344057', fontFamily: 'var(--lg-font-ui)' }}>
+          <div style={{ padding: '4px 0', fontSize: 12, color: '#7b8499', fontFamily: 'var(--lg-font-ui)' }}>
             Loading…
           </div>
         ) : prs.length === 0 ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 0' }}>
             <span style={{ color: '#2dbd6e', fontSize: 12 }}>✓</span>
-            <span style={{ fontSize: 11.5, color: '#344057', fontFamily: 'var(--lg-font-ui)' }}>No open pull requests</span>
+            <span style={{ fontSize: 11.5, color: '#7b8499', fontFamily: 'var(--lg-font-ui)' }}>No open pull requests</span>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -1046,7 +1047,7 @@ function PRsCard({ ghSlug }: { ghSlug: string | null }) {
                   <span style={{ color: '#344057' }}>{pr.baseBranch}</span>
                 </span>
                 <span style={{
-                  fontFamily: 'var(--lg-font-ui)', fontSize: 10.5, color: '#344057',
+                  fontFamily: 'var(--lg-font-ui)', fontSize: 10.5, color: '#7b8499',
                   flexShrink: 0,
                 }}>{pr.author} · {timeAgoStr(pr.updatedAt)}</span>
                 <svg width="10" height="10" viewBox="0 0 12 12" fill="none" style={{ color: '#283047', flexShrink: 0 }}>
@@ -1097,7 +1098,7 @@ function Card({ title, icon, children, onAction, actionLabel }: {
 function StatPill({ icon, value, label, color }: { icon: string; value: number | string; label: string; color: string }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-      <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700, color: '#283047', letterSpacing: '0.09em', textTransform: 'uppercase' }}>{label}</span>
+      <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700, color: '#7b8499', letterSpacing: '0.09em', textTransform: 'uppercase' }}>{label}</span>
       <span style={{ fontFamily: 'var(--lg-font-mono)', fontSize: 20, fontWeight: 700, color, lineHeight: 1, textShadow: `0 0 18px ${color}40` }}>
         {icon}{value}
       </span>

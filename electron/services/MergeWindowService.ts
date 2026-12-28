@@ -3,7 +3,7 @@ import path from 'path'
 import { CHANNELS } from '../ipc/channels'
 import { attachTextContextMenu } from '../util/text-context-menu'
 import { logService } from './LogService'
-import type { MergeWindowContext, MergeWindowProgress } from '../mergeWindowTypes'
+import type { MergeWindowContext, MergeWindowOperation, MergeWindowProgress } from '../mergeWindowTypes'
 
 /** One repository-bound review window. A confirmed operation can hide it. */
 export class MergeWindowService {
@@ -12,6 +12,7 @@ export class MergeWindowService {
   private allowClose = false
   private ready = false
   private progress: MergeWindowProgress | null = null
+  private operationRunning = false
 
   constructor(private getParent: () => BrowserWindow | null, private canQuit: () => boolean) {}
 
@@ -52,6 +53,12 @@ export class MergeWindowService {
         this.getParent()?.focus()
       }
     })
+    // The main window owns the only loading bar, so work in this window shows there.
+    ipcMain.handle(CHANNELS.MERGE_WINDOW_OPERATION, (event, operation: MergeWindowOperation) => {
+      if (event.sender !== this.window?.webContents || !this.context) throw new Error('Only Merge can report its progress.')
+      this.operationRunning = operation.isRunning
+      this.getParent()?.webContents.send(CHANNELS.EVT_MERGE_WINDOW_OPERATION, operation)
+    })
     ipcMain.handle(CHANNELS.MERGE_WINDOW_SHOW, event => {
       if (event.sender !== this.getParent()?.webContents) throw new Error('Only the main window can restore Merge.')
       this.show()
@@ -88,6 +95,8 @@ export class MergeWindowService {
     this.allowClose = false
     this.ready = false
     this.progress = null
+    this.operationRunning = false
+    let crash: string | null = null
     const win = new BrowserWindow({
       parent, modal: true, title: `Merge ${context.targetBranch} → ${context.currentBranch} — Lucid Git`,
       width: 1000, height: 780, minWidth: 640, minHeight: 480,
@@ -109,7 +118,8 @@ export class MergeWindowService {
       win.webContents.send(CHANNELS.EVT_MERGE_WINDOW_CLOSE_REQUEST)
     })
     win.webContents.on('render-process-gone', (_event, details) => {
-      logService.error('merge.renderer', `Merge window stopped: ${details.reason}. Any unfinished merge can be resumed.`)
+      crash = `${details.reason}, exit code ${details.exitCode}`
+      logService.error('merge.renderer', `Merge window stopped: ${crash}. Last step: ${this.progress?.stage ?? 'none'}. Any unfinished merge can be resumed.`)
       this.allowClose = true
       win.close()
     })
@@ -117,7 +127,14 @@ export class MergeWindowService {
       this.window = null
       this.context = null
       if (!parent.isDestroyed()) {
-        if (this.progress?.phase !== 'complete') parent.webContents.send(CHANNELS.EVT_MERGE_WINDOW_PROGRESS, null, context)
+        if (crash) {
+          parent.webContents.send(CHANNELS.EVT_MERGE_WINDOW_PROGRESS, {
+            phase: 'complete', stage: 'Merge window stopped unexpectedly',
+            error: `The Merge window closed by itself (${crash})${this.progress ? ` during "${this.progress.stage}"` : ''}. Open Merge again to check or resume the merge. Details are in Bug Logs.`,
+          } satisfies MergeWindowProgress, context)
+        } else if (this.progress?.phase !== 'complete') parent.webContents.send(CHANNELS.EVT_MERGE_WINDOW_PROGRESS, null, context)
+        // A window that closes mid-step cannot report the end of it.
+        if (this.operationRunning) parent.webContents.send(CHANNELS.EVT_MERGE_WINDOW_OPERATION, null)
         parent.webContents.send(CHANNELS.EVT_MERGE_WINDOW_CLOSED, context.repoPath)
       }
       this.progress = null

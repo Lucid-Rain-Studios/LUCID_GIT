@@ -38,7 +38,7 @@ test('shutdown retains tasks until actual exit, blocks all runner variants and d
   expect(f.warnings.some(([, text]) => text.includes('Terminated'))).toBe(false)
   f.kills[0](null); await flush()
   expect(f.api.repoGitTasks('repo')).toHaveLength(1); expect(done).toBe(false)
-  f.complete[0](); await run; await quit
+  f.complete[0](); await expect(run).rejects.toThrow('shutting down'); await quit
   expect(f.api.repoGitTasks('repo')).toEqual([])
   expect(f.warnings.filter(([source]) => source === 'git.shutdown')).toHaveLength(1)
 })
@@ -48,7 +48,7 @@ test('shutdown waits for a command still locating Git and stops its late child',
   const quit = f.api.shutdownGitProcesses(); let done = false; quit.then(() => { done = true })
   await flush(); expect(done).toBe(false)
   f.spawn[0](); expect(f.kills).toHaveLength(1)
-  f.kills[0](null); f.complete[0](); await run; await quit
+  f.kills[0](null); f.complete[0](); await expect(run).rejects.toThrow('shutting down'); await quit
   expect(f.api.repoGitTasks('repo')).toEqual([])
 })
 
@@ -57,7 +57,7 @@ test('failed termination is reported honestly and leaves its task visible', asyn
   await expect(f.api.shutdownGitProcesses()).rejects.toThrow('Could not stop')
   expect(f.api.repoGitTasks('repo')).toHaveLength(1)
   expect(f.warnings.some(([, text]) => text.includes('Terminated'))).toBe(false)
-  f.complete[0](); await run
+  f.complete[0](); await expect(run).rejects.toThrow('shutting down')
 })
 
 test('shutdown cancels queued and newly claimed repository work without running callbacks', async () => {

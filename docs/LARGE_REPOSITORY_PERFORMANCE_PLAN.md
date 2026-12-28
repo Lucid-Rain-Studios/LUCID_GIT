@@ -26,7 +26,43 @@ Written December 25, 2026. Where this section and the proposal disagree, this se
 - **Unstage compared every selected path with every tracked file.** It now writes the index entries directly. The result is tested against `git reset`, including renames, executable modes, conflicts, files replaced by folders and the first commit.
 - **Discarding a selection started Git LFS and the checkout hook twice for about every hundred files.** Paths now go to Git in batches of 1,000. On a 10,000-file repository, discarding 1,000 files fell from 35 to 6 seconds.
 - **A slow status scan was stopped after 30 seconds, including the time it spent waiting.** That discarded the refreshed index, so the next scan was slow too.
-- **Bulk unlock used four Git LFS processes.** It now uses up to eight, depending on the processor.
+- **Bulk unlock used four Git LFS processes.** It now uses up to eight workers, depending on the processor.
+- **Every unlock started about a dozen processes.** For more than eight files, the workers now send the same request to the lock server directly ([lfs-lock-api](../electron/util/lfs-lock-api.ts)). Files with local changes are still refused unless forced, ownership is still decided by the server, and one verified listing still ends the batch. Folder locks work the same way.
+  - The direct path is used only when Git LFS reports a plain HTTP endpoint. SSH remotes, proxies, separate push URLs, client certificates, custom headers and rejected credentials fall back to Git LFS. The GitHub token is sent only to `https://github.com`.
+  - A rate limit of up to two minutes pauses the batch. A longer one ends it and names the files that are still locked.
+  - The local-change check runs in groups of 256 files, so it can be a few seconds older than the per-file check in Git LFS.
+- **Opening the Dashboard scanned the repository twice.** The automatic conflict check now shares the monitors' scan. The in-depth check still reads fresh.
+
+- **Unstage and stash pop made every later scan read all changed assets again.** Both leave index entries without a file size, so Git cannot tell that a file changed without running it through Git LFS. The size is now restored from the LFS pointer ([index-sizes](../electron/util/index-sizes.ts)). Only the size and the index checksum change. A damaged or unusual index is left alone. So is an entry that has a time but no size: Git writes that for a file edited in the instant it was staged, and it must be read again.
+
+  Files read by Git LFS, for 200 changed assets:
+
+  | After an unstage or a pop | Before | Now |
+  | --- | ---: | ---: |
+  | Each status scan | 200 | 20 |
+  | Stash | 800 | 260 |
+
+  Two runs each with 2,000 changed assets, with the repair switched off and on:
+
+  | Step | Off | On |
+  | --- | ---: | ---: |
+  | Unstage all | 0.1 s | 0.3 s |
+  | Status after it | 1.8 s | 0.04 s |
+  | Stash all | 10.3 to 10.4 s | 5.4 to 5.5 s |
+  | Pop the stash | 9.2 to 13.9 s | 10.4 to 11.8 s |
+  | Status after it | 8.7 to 9.1 s | 0.04 s |
+
+### Fast refresh (experimental, off by default)
+
+Settings, Performance, Large projects. Windows only. After one normal scan, a refresh asks Git only about the paths Windows reported as changed and merges the answer into the previous one ([FastRefreshService](../electron/services/FastRefreshService.ts)). Checks that guard an operation always scan everything.
+
+- A normal scan runs instead after lost events, a changed index, commit, setting or ignore file, more than 200 changed paths, a staged rename, or a nested repository. One also runs every 30 minutes as a comparison. A lasting difference turns fast refresh off for that project until the app restarts.
+- Projects with submodules, links to other folders, a network drive or a separate Git folder always use normal scans.
+- A file changed through a hard link from outside the project is not reported by Windows. The comparison finds it.
+- On a synthetic project of 64,000 files in about 38,000 folders on an NVMe drive, seven normal scans took 1.0 to 6.2 seconds and seven fast refreshes 0.15 to 0.5 seconds. At 12,000 files already in memory there was no gain. A hard disk with nothing in memory was not measured.
+- More than 800 random rounds of file and folder changes gave no wrong answer.
+
+Git's own file monitor was tried first and rejected. With its untracked cache, Git 2.43 misses files when a folder takes over another one's name, and it misses new files after the monitor restarts. Without that cache it was slower than a normal scan.
 
 ### Measurements
 
@@ -45,6 +81,18 @@ One run per value, on one 24-thread Windows 11 machine, with synthetic LFS asset
 | Page elements while showing Changes | 134,385 | 792 |
 
 The 1.6.0 window crashed once in this run, about when the Dashboard was shown.
+
+**Unlock All with 6,000 own locks of 9,000**
+
+This reproduces a freeze seen in 1.6.0 on a real project. The 1.6.0 run was stopped after 25 seconds of unlocking. The lock server is local, so a real server will be slower and may limit the request rate.
+
+| | 1.6.0 | New |
+| --- | ---: | ---: |
+| Locks released per second | 6 | 209 |
+| Longest interface freeze | 13.7 s | under 50 ms |
+| Page elements | 12,314 | 372 |
+
+Unlocking 200 files took 22.3 s in 1.6.0 and 1.7 s in the new build.
 
 **Interface of the new build at each size**
 
@@ -66,11 +114,11 @@ During 15 seconds of continuous saves, 1.6.0 ran no scan at all. The new build r
 | Pop the stash | 3.2 s | 10.0 s | 16.9 s | 48.0 s |
 | Push, releasing 400 locks | 51.4 s | 27.2 s | stopped | 32.2 s |
 | Discard 1,000 selected | 18.3 s | 5.5 s | stopped | 5.4 s |
-| Unlock 200 files | 22.3 s | 13.1 s | stopped | 12.3 s |
+| Unlock 200 files, before direct requests | 22.3 s | 13.1 s | stopped | 12.3 s |
 
 At 10,000 files 1.6.0 stopped with `git:status timed out after 30.1s`. The new build passed all 20 correctness checks with no errors in its log.
 
-Stash and pop are slower here only because this sequence unstages first. The old unstage made Git LFS process every file again, which prepared the later steps. Unstage, stash and pop together take 139 seconds at 10,000 files, down from 169. Without the unstage, repeated runs of both builds took the same time within 0.6 seconds at 1,000 files.
+This table predates the size repair described above. Stash and pop are slower here only because this sequence unstages first. The old unstage made Git LFS process every file again, which prepared the later steps. Unstage, stash and pop together take 139 seconds at 10,000 files, down from 169. Without the unstage, repeated runs of both builds took the same time within 0.6 seconds at 1,000 files.
 
 **30-minute soak of the new build at 25,000 changed files.** Saves, page changes, staging and commits ran throughout. Interface memory went from 45 to 40 MB and main-process memory stayed between 17 and 32 MB. The longest interface freeze was 82 ms and the longest main-process pause was 134 ms. The log held no errors.
 

@@ -16,6 +16,13 @@ const api = {
     ipcRenderer.on(CHANNELS.EVT_MERGE_WINDOW_PROGRESS, handler)
     return () => ipcRenderer.removeListener(CHANNELS.EVT_MERGE_WINDOW_PROGRESS, handler)
   },
+  reportMergeWindowOperation: (operation: import('./mergeWindowTypes').MergeWindowOperation): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.MERGE_WINDOW_OPERATION, operation),
+  onMergeWindowOperation: (cb: (operation: import('./mergeWindowTypes').MergeWindowOperation | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, operation: import('./mergeWindowTypes').MergeWindowOperation | null) => cb(operation)
+    ipcRenderer.on(CHANNELS.EVT_MERGE_WINDOW_OPERATION, handler)
+    return () => ipcRenderer.removeListener(CHANNELS.EVT_MERGE_WINDOW_OPERATION, handler)
+  },
   closeMergeWindow: (): Promise<void> => ipcRenderer.invoke(CHANNELS.MERGE_WINDOW_CLOSE),
   onMergeWindowCloseRequest: (cb: () => void) => {
     const handler = () => cb()
@@ -237,7 +244,7 @@ const api = {
   notificationList: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.NOTIFICATION_LIST, repoPath),
   notificationClearAll: () => ipcRenderer.invoke(CHANNELS.NOTIFICATION_CLEAR_ALL),
-  notificationMarkRead: (id: number) =>
+  notificationMarkRead: (id: number | number[]) =>
     ipcRenderer.invoke(CHANNELS.NOTIFICATION_MARK_READ, id),
   notifyDesktop: (request: {
     event: string; title: string; body: string; urgent?: boolean

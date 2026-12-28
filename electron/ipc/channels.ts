@@ -269,6 +269,8 @@ export const CHANNELS = {
   MERGE_WINDOW_OPEN:     'merge-window:open',
   MERGE_WINDOW_PROGRESS: 'merge-window:progress',
   MERGE_WINDOW_SHOW: 'merge-window:show',
+  MERGE_WINDOW_OPERATION: 'merge-window:operation',
+  EVT_MERGE_WINDOW_OPERATION: 'merge-window:operation-changed',
   EVT_MERGE_WINDOW_PROGRESS: 'merge-window:progress-changed',
   MERGE_WINDOW_CONTEXT:  'merge-window:context',
   MERGE_WINDOW_CLOSE:    'merge-window:close',

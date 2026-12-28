@@ -51,6 +51,7 @@ const DEFAULTS: AppSettings = {
   featureVisibility: { ...FEATURE_VISIBILITY_DEFAULTS },
   performance: { ...DEFAULT_PERFORMANCE },
   preferredTerminal: 'auto',
+  fastRefresh: false,
 }
 
 type SettingsListener = (settings: AppSettings) => void

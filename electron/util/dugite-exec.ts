@@ -439,15 +439,22 @@ function entryFor(repoPath: string): RepoGitOps {
   return entry
 }
 
+const shutdownError = () => new Error('Lucid Git is shutting down. Git command was cancelled.')
+
 /** Run `fn` with this repo counted as having a git process in flight. */
 async function trackGitOp<T>(repoPath: string, fn: () => Promise<T>): Promise<T> {
   readSignal.getStore()?.throwIfAborted()
-  if (gitShuttingDown) throw new Error('Lucid Git is shutting down. Git command was cancelled.')
+  if (gitShuttingDown) throw shutdownError()
   const entry = entryFor(repoPath)
   const start = Date.now()
   entry.inFlight++
   try {
-    return await fn()
+    const result = await fn()
+    // Closing the app kills running commands. Their exit code is ours, not Git's.
+    if (gitShuttingDown && (result as { exitCode?: number } | undefined)?.exitCode) throw shutdownError()
+    return result
+  } catch (error) {
+    throw gitShuttingDown ? shutdownError() : error
   } finally {
     entry.inFlight = Math.max(0, entry.inFlight - 1)
     const end = Date.now()
@@ -530,6 +537,16 @@ function parseGitProgress(line: string): OperationStep | null {
     }
   }
   return null
+}
+
+/** Drop "Updating files: 42% (…)" records, which pushed the real reason out of long error messages. */
+function withoutProgress(output: string): string {
+  const kept: string[] = []
+  for (const line of output.split('\n')) {
+    const text = line.split('\r').filter(part => !parseGitProgress(part)).join('\r')
+    if (text.trim() || !line.trim()) kept.push(text)
+  }
+  return kept.join('\n').trim() ? kept.join('\n') : output
 }
 
 // ── execWithProgress (uses spawn for real-time stderr) ────────────────────────
@@ -680,10 +697,10 @@ async function execWithProgressInner(
         const subCmd  = subcommand
         // `merge --progress` fills stderr with "Updating files" progress while the
         // CONFLICT lines go to stdout; dropping stdout hid real conflicts.
-        const output = /cannot update locked files/i.test(stderr) || (/^(?:merge|pull)$/.test(subCmd) && stderr && stdout)
-          ? `${stderr}\n${stdout}` : stderr || stdout
+        const output = withoutProgress(/cannot update locked files/i.test(stderr) || (/^(?:merge|pull)$/.test(subCmd) && stderr && stdout)
+          ? `${stderr}\n${stdout}` : stderr || stdout)
         const errText = output.slice(0, 1000)
-        logService.error(`git.${subCmd}`, `git ${subCmd} failed (exit ${code}):\n${errText}`)
+        if (!gitShuttingDown) logService.error(`git.${subCmd}`, `git ${subCmd} failed (exit ${code}):\n${errText}`)
         reject(new Error(`git ${subCmd} failed (exit ${code}):\n${output}`))
       }
     })
