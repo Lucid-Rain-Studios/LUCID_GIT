@@ -10,7 +10,7 @@ test.beforeAll(async () => {
       build.onResolve({ filter: /^@\/(ipc|stores\/(operationStore|repoStore|authStore))$/ }, args => ({ path: args.path, namespace: 'fixture' }))
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
         args.path === '@/ipc' ? `export const ipc={currentBranch:async()=> 'recovery',
-          cherryPickInProgress:async()=>({cherryPickHead:'abc123abcd',sourceMessage:'Incoming commit',conflicts:[{path:'conflict.txt',conflictType:'content',type:'text',ours:{branch:'recovery',lastContributor:{}},theirs:{branch:'incoming',lastContributor:{}}}]}),
+          cherryPickInProgress:async()=>({cherryPickHead:'abc123abcd',sourceMessage:'Incoming commit',conflicts:[{path:'conflict.txt',conflictType:'content',type:'text',ours:{branch:'recovery',lastContributor:{}},theirs:{branch:'incoming',lastContributor:{}}}].flatMap(f=>window.cherryPaths?window.cherryPaths.map(path=>({...f,path})):[f])}),
           mergeResolveText:async(...args)=>window.resolutions.push(args),
           cherryPickContinue:async()=>new Promise((resolve,reject)=>{window.finishCherry=resolve;window.failCherry=()=>reject(Error("Unable to create 'index.lock': File exists"))}),
           getIndexLockInfo:async()=>({path:'.git/index.lock',ageSeconds:10}),
@@ -37,7 +37,7 @@ async function mount(options = {}) {
   await page.evaluate(options => {
     window.failChecks = options.fail; window.protectedBranch = options.protected
     window.paths = ['Content/Inferius/Maps/02_Lust/Streaming_Levels/02_Lust_Sub_CarnalColosseum.umap', 'Content/Inferius/Mesh_Module/Architecture/Traversal/Stairs/SM_Steps_Curved_Group_04.uasset']
-    window.pushes=[]; window.cherry=options.cherry; window.resolutions=[]
+    window.pushes=[]; window.cherry=options.cherry; window.cherryPaths=options.cherryPaths; window.resolutions=[]
   }, options)
   await page.addScriptTag({ content: bundle })
   return page
@@ -98,7 +98,7 @@ test('narrow rendered dialog wraps long paths and failure/default states never o
 test('cherry-pick restores the same choices and lock recovery after a background failure', async () => {
   const page = await mount({ cherry: true })
   const card = page.getByRole('region', { name: 'Cherry-pick progress' })
-  await page.getByRole('button', { name: 'Keep cherry-picked' }).click()
+  await page.getByRole('button', { name: 'Accept incoming' }).click()
   await page.getByRole('button', { name: 'Complete cherry-pick' }).click()
   await expect(card).toContainText('Finalizing cherry-pick')
   await expect(page.getByRole('dialog')).toBeHidden()
@@ -123,7 +123,7 @@ test('progress cards collapse and dismiss, stay reachable, and reopen for a new 
   const page = await mount({ cherry: true })
   const card = page.getByRole('region', { name: 'Cherry-pick progress' })
   const parked = page.locator('#dismissed-progress').getByRole('button')
-  await page.getByRole('button', { name: 'Keep cherry-picked' }).click()
+  await page.getByRole('button', { name: 'Accept incoming' }).click()
   await page.getByRole('button', { name: 'Complete cherry-pick' }).click()
   await expect(card).toContainText('Finalizing cherry-pick')
 
@@ -156,5 +156,35 @@ test('progress cards collapse and dismiss, stay reachable, and reopen for a new 
   await parked.click()
   await card.getByRole('button', { name: 'Review issue' }).click()
   await expect(page.getByText('Git index lock detected')).toBeVisible()
+  await page.close()
+})
+
+test('cherry-pick accepts one side for every file, with per-file choices collapsed by default', async () => {
+  const page = await mount({ cherry: true, cherryPaths: ['a.umap', 'b.umap', 'c.umap'] })
+  const yours = page.getByRole('button', { name: 'Accept yours' })
+  const incoming = page.getByRole('button', { name: 'Accept incoming' })
+  const section = page.getByRole('button', { name: 'Choose file by file' })
+  const complete = page.getByRole('button', { name: 'Complete cherry-pick' })
+  await expect(section).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('button', { name: 'Keep cherry-picked' })).toHaveCount(0)
+  await expect(complete).toBeDisabled()
+  await yours.click()
+  await expect(yours).toHaveAttribute('aria-pressed', 'true')
+  await expect(complete).toBeEnabled()
+  await incoming.click()
+  await expect(yours).toHaveAttribute('aria-pressed', 'false')
+  await page.screenshot({ path: 'test-results/cherry-pick-accept-all.png' })
+
+  // A single file can still differ from the side accepted for the rest.
+  await section.click()
+  await page.getByRole('button', { name: 'Keep recovery', exact: true }).nth(1).click()
+  await expect(incoming).toHaveAttribute('aria-pressed', 'false')
+  await expect(section).toContainText('1 yours · 2 incoming')
+  await page.screenshot({ path: 'test-results/cherry-pick-file-by-file.png' })
+  await section.click()
+  await complete.click()
+  await expect.poll(() => page.evaluate(() => window.resolutions)).toEqual([
+    ['repo', 'a.umap', 'theirs'], ['repo', 'b.umap', 'ours'], ['repo', 'c.umap', 'theirs'],
+  ])
   await page.close()
 })

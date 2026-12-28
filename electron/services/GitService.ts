@@ -3044,7 +3044,7 @@ ${lastError}` : '')
     // add/rm that follow need the same recovery, not a bare exec. Both are
     // idempotent, so re-running once the lock is cleared is safe.
     const stageResolved = () => this.runWithLfsRecovery(repoPath, ['add', '--', filePath])
-    const removeResolved = () => this.runWithLfsRecovery(repoPath, ['rm', '-f', '--', filePath], {
+    const removeResolved = () => this.runWithLfsRecovery(repoPath, ['rm', '-f', '--ignore-unmatch', '--', filePath], {
       alreadyDone: async () =>
         (await execSafe(['ls-files', '--error-unmatch', '--', filePath], repoPath)).exitCode !== 0,
     })
@@ -3052,16 +3052,19 @@ ${lastError}` : '')
     // No unmerged stages: git auto-resolved this file (often a binary with a
     // `merge=ours` driver). Override by checking out the requested side from
     // the explicit ref. HEAD already holds our pre-merge version; MERGE_HEAD
-    // holds theirs. This lets the user reverse git's auto-pick.
+    // (or CHERRY_PICK_HEAD) holds theirs. This lets the user reverse git's
+    // auto-pick, and lets a cherry-pick be retried after a partial failure.
     if (!stageRes.stdout.trim()) {
-      const ref = choice === 'ours' ? 'HEAD' : 'MERGE_HEAD'
+      const incomingRef = await this.hasRef(repoPath, 'MERGE_HEAD') ? 'MERGE_HEAD'
+        : await this.hasRef(repoPath, 'CHERRY_PICK_HEAD') ? 'CHERRY_PICK_HEAD' : null
+      const ref = choice === 'ours' ? 'HEAD' : incomingRef
 
-      // Without a merge in progress there is no MERGE_HEAD to read "theirs"
+      // Without a merge or cherry-pick there is no ref to read "theirs"
       // from — a stash apply leaves conflicts but no such ref. Treating that
       // as "the chosen side deleted the file" would delete a file the user
       // asked to keep, so refuse instead. Files with real stages never reach
       // here; this branch is only for ones git already auto-resolved.
-      if (ref === 'MERGE_HEAD' && !(await this.hasRef(repoPath, 'MERGE_HEAD'))) {
+      if (!ref) {
         throw new Error(
           `Cannot take the incoming version of ${filePath}: it was already resolved and there is no `
           + `merge in progress to recover the other side from. Keep the current version, or re-apply `
@@ -3491,6 +3494,14 @@ ${lastError}` : '')
     const unresolvedFiles = await this.unmergedPaths(repoPath)
     if (unresolvedFiles.length > 0) {
       throw new Error(`Resolve all cherry-pick conflicts before finalizing:\n${unresolvedFiles.join('\n')}`)
+    }
+    // Keeping our side of every file can leave nothing to commit, which
+    // `git commit` rejects. Skipping ends the cherry-pick; with the index equal
+    // to HEAD it changes no files.
+    const staged = await execSafe(['diff', '--cached', '--quiet', '--ignore-submodules=none', 'HEAD'], repoPath)
+    if (staged.exitCode === 0) {
+      await exec(['cherry-pick', '--skip'], repoPath)
+      return
     }
     // `git commit --no-edit` reuses the prepared commit message git stored
     // in .git/MERGE_MSG when cherry-pick was paused, and clears CHERRY_PICK_HEAD

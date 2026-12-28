@@ -69,6 +69,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   const [sourceHead, setSourceHead] = useState<string | null>(null)
   const working = task.running
   const [choices, setChoices] = useState<Record<string, 'ours' | 'theirs'>>({})
+  const [showFiles, setShowFiles] = useState(false)
 
   useEffect(() => {
     if (!repoPath) return
@@ -97,7 +98,12 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
     return () => { active = false }
   }, [repoPath, onClose])
 
-  const allChoicesMade = conflicts.length > 0 && conflicts.every(c => choices[c.path])
+  const oursCount = conflicts.filter(c => choices[c.path] === 'ours').length
+  const theirsCount = conflicts.filter(c => choices[c.path] === 'theirs').length
+  const chosenCount = oursCount + theirsCount
+  const allChoicesMade = conflicts.length > 0 && chosenCount === conflicts.length
+  const chooseAll = (choice: 'ours' | 'theirs') =>
+    setChoices(Object.fromEntries(conflicts.map(c => [c.path, choice])))
 
   const assertSameCherryPick = async (path: string) => {
     const [state, branch] = await Promise.all([ipc.cherryPickInProgress(path, false), ipc.currentBranch(path)])
@@ -277,7 +283,56 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                   ⚠ {conflicts.length} file{conflicts.length !== 1 ? 's' : ''} need resolution
                 </span>
               </div>
-              {conflicts.map(file => (
+              <div className="px-4 py-3 border-b border-lg-border">
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label="Resolve all files">
+                  {([
+                    { choice: 'ours', label: 'Accept yours', detail: `Keep ${currentBranch}`, count: oursCount },
+                    { choice: 'theirs', label: 'Accept incoming', detail: sourceLabel, count: theirsCount },
+                  ] as const).map(({ choice, label, detail, count }) => {
+                    const selected = count === conflicts.length
+                    return (
+                      <button
+                        key={choice}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={working}
+                        onClick={() => chooseAll(choice)}
+                        className={cn(
+                          'min-w-0 rounded px-3 py-2 text-left font-mono border transition-colors disabled:opacity-40',
+                          selected
+                            ? choice === 'ours'
+                              ? 'border-lg-success bg-lg-success/10'
+                              : 'border-lg-accent bg-lg-accent/10'
+                            : 'border-lg-border bg-lg-bg-secondary hover:border-lg-accent/60'
+                        )}
+                      >
+                        <div className={cn('text-xs font-semibold', choice === 'ours' ? 'text-lg-success' : 'text-lg-accent')}>
+                          {label}
+                        </div>
+                        <div className="text-[10px] text-lg-text-secondary truncate mt-0.5" title={detail}>{detail}</div>
+                      </button>
+                    )
+                  })}
+                </div>
+                {oursCount === conflicts.length && (
+                  <div className="text-[10px] font-mono text-lg-text-secondary mt-2">
+                    If this leaves no changes to commit, the cherry-pick is skipped.
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-expanded={showFiles}
+                onClick={() => setShowFiles(open => !open)}
+                className="w-full flex items-center gap-2 px-4 py-2 border-b border-lg-border text-left text-[11px] font-mono text-lg-text-primary hover:bg-lg-bg-secondary transition-colors"
+              >
+                <span aria-hidden="true" className="text-lg-text-secondary">{showFiles ? '▾' : '▸'}</span>
+                <span className="flex-1">Choose file by file</span>
+                {chosenCount > 0 && (
+                  <span className="text-[10px] text-lg-text-secondary">{oursCount} yours · {theirsCount} incoming</span>
+                )}
+              </button>
+              {showFiles && conflicts.map(file => (
                 <div key={file.path} className="px-4 py-3 border-b border-lg-border/50" style={OFFSCREEN_CARD}>
                   {/* File name row */}
                   <div className="flex items-center gap-2 mb-2">
@@ -373,7 +428,9 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
               <div className="text-[10px] font-mono text-lg-text-secondary">
                 {allChoicesMade
                   ? 'All conflicts have a choice — complete the cherry-pick to commit.'
-                  : `Pick a side for each file (${Object.keys(choices).filter(p => conflicts.some(c => c.path === p)).length}/${conflicts.length} chosen).`}
+                  : chosenCount > 0
+                    ? `Pick a side for each file (${chosenCount}/${conflicts.length} chosen).`
+                    : 'Accept yours or incoming, or choose file by file.'}
               </div>
             ) : <div />}
             <div className="flex gap-2 shrink-0">
@@ -390,7 +447,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                 onClick={() => finalize()}
                 disabled={task.blocked || stale || !sourceHead || (conflicts.length > 0 && !allChoicesMade)}
                 className="px-3 h-7 rounded text-[11px] font-mono bg-lg-success/20 border border-lg-success/60 text-lg-success hover:bg-lg-success/30 transition-colors disabled:opacity-40"
-                title={conflicts.length > 0 && !allChoicesMade ? 'Pick a side for every conflicted file first' : undefined}
+                title={conflicts.length > 0 && !allChoicesMade ? 'Accept one side, or pick a side for every conflicted file first' : undefined}
               >
                 {working ? 'Completing…' : 'Complete cherry-pick'}
               </button>
