@@ -119,6 +119,12 @@ test('a failed merge names its cause on the main bar, and a branch called confli
     await expect(bar).toContainText('Ready')
     const card = parent.getByRole('region', { name: 'Local merge progress' })
     await expect(card).toContainText('Merge needs attention')
+    // A dismissed card leaves its corner and reopens from the status bar.
+    await card.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(card).toHaveCount(0)
+    await parent.screenshot({ path: 'test-results/progress-card-status-bar.png' })
+    await bar.getByRole('button', { name: /Merge needs attention/ }).click()
+    await expect(card).toContainText('Merge needs attention')
     await card.getByRole('button', { name: 'Review issue' }).click()
     await expect(merge.getByText(/untracked working tree files would be overwritten/).first()).toBeVisible()
     await expect(merge.getByText('Merge ready to finalize')).toHaveCount(0)

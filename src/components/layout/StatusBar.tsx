@@ -193,6 +193,8 @@ export function StatusBar() {
               {repoPath ? 'No branch' : 'No repository'}
             </span>
           )}
+          {/* Dismissed progress cards put their reopen button here. */}
+          <span id="dismissed-progress" style={{ display: 'flex', alignItems: 'center', minWidth: 0 }} />
         </div>
 
         {/* Right: permission badge + status */}

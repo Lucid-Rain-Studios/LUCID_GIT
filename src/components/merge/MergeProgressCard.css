@@ -22,6 +22,47 @@
 }
 .merge-progress-notice span { margin-top: 6px; color: var(--lg-text-secondary); }
 .merge-progress-notice p { overflow-wrap: anywhere; color: #f5b668; }
+.merge-progress-header { display: flex; align-items: flex-start; gap: 4px; }
+.merge-progress-header > [role="status"] { flex: 1; min-width: 0; }
+.merge-progress-header button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-top: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lg-text-secondary);
+  cursor: pointer;
+}
+.merge-progress-header button:hover { background: var(--lg-bg-tertiary, #1a2030); color: var(--lg-text-primary, #d2d8e6); }
+.merge-progress-header button:focus-visible, .merge-progress-restore:focus-visible { outline: 2px solid var(--lg-accent); outline-offset: -2px; }
+.merge-progress-notice .merge-progress-error--short {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.merge-progress-notice--collapsed { width: fit-content; max-width: min(320px, calc(100vw - 32px)); padding: 6px 6px 6px 12px; }
+.merge-progress-notice--collapsed .merge-progress-header { align-items: center; }
+.merge-progress-notice--collapsed .merge-progress-header button { margin-top: 0; }
+.merge-progress-notice--collapsed strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-progress-restore {
+  max-width: 260px;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: #f5b668;
+  font: 10.5px var(--lg-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.merge-progress-restore:hover { text-decoration: underline; }
 .merge-progress-actions { display: flex; gap: 8px; margin-top: 12px; }
 .merge-progress-actions button {
   border: 1px solid var(--lg-border, #293347);
@@ -49,9 +90,13 @@
   max-height: calc(100dvh - 64px);
   max-width: calc(100vw - 32px);
   overflow: auto;
+  /* Space beside a collapsed card must not block the page. */
+  pointer-events: none;
 }
 #repository-progress .merge-progress-notice {
   position: relative;
   inset: auto;
   flex-shrink: 0;
+  align-self: flex-end;
+  pointer-events: auto;
 }

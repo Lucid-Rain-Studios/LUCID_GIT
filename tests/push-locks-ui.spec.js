@@ -5,7 +5,7 @@ let browser, bundle, css
 
 test.beforeAll(async () => {
   const built = await esbuild.build({ absWorkingDir: root, bundle: true, write: false, outdir: 'fixture', jsx: 'automatic',
-    stdin: { resolveDir: root, loader: 'jsx', contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {CherryPickConflictDialog} from './src/components/merge/CherryPickConflictDialog';import {PushBlockedByLocksDialog} from './src/components/locks/PushBlockedByLocksDialog';createRoot(document.getElementById('root')).render(<><button onClick={()=>window.browsed=true}>Browse repository</button>{window.cherry ? <CherryPickConflictDialog onClose={()=>window.closedDialog=true} onResolved={()=>window.resolved=true}/> : <PushBlockedByLocksDialog errorMessage="Cannot update locked files." onClose={()=>window.closedDialog=true} onPushed={()=>window.pushed=true}/>}</>);` },
+    stdin: { resolveDir: root, loader: 'jsx', contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {CherryPickConflictDialog} from './src/components/merge/CherryPickConflictDialog';import {PushBlockedByLocksDialog} from './src/components/locks/PushBlockedByLocksDialog';createRoot(document.getElementById('root')).render(<><button onClick={()=>window.browsed=true}>Browse repository</button><footer id="dismissed-progress"/><div id="repository-progress"/>{window.cherry ? <CherryPickConflictDialog onClose={()=>window.closedDialog=true} onResolved={()=>window.resolved=true}/> : <PushBlockedByLocksDialog errorMessage="Cannot update locked files." onClose={()=>window.closedDialog=true} onPushed={()=>window.pushed=true}/>}</>);` },
     plugins: [{ name: 'fixture', setup(build) {
       build.onResolve({ filter: /^@\/(ipc|stores\/(operationStore|repoStore|authStore))$/ }, args => ({ path: args.path, namespace: 'fixture' }))
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
@@ -116,5 +116,45 @@ test('cherry-pick restores the same choices and lock recovery after a background
   ])
   await page.evaluate(() => window.finishCherry())
   await expect.poll(() => page.evaluate(() => window.resolved)).toBe(true)
+  await page.close()
+})
+
+test('progress cards collapse and dismiss, stay reachable, and reopen for a new failure', async () => {
+  const page = await mount({ cherry: true })
+  const card = page.getByRole('region', { name: 'Cherry-pick progress' })
+  const parked = page.locator('#dismissed-progress').getByRole('button')
+  await page.getByRole('button', { name: 'Keep cherry-picked' }).click()
+  await page.getByRole('button', { name: 'Complete cherry-pick' }).click()
+  await expect(card).toContainText('Finalizing cherry-pick')
+
+  // A running task can be dismissed; its failure brings the card back.
+  await card.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(card).toHaveCount(0)
+  await expect(parked).toContainText('Finalizing cherry-pick')
+  await page.evaluate(() => window.failCherry())
+  await expect(card).toContainText('index.lock')
+  await expect(parked).toHaveCount(0)
+
+  const open = await card.boundingBox()
+  await page.screenshot({ path: 'test-results/progress-card-open.png' })
+  await card.getByRole('button', { name: 'Collapse message' }).click()
+  await expect(card).toContainText('Cherry-pick needs attention')
+  await expect(card).not.toContainText('index.lock')
+  await expect(card.getByRole('button', { name: 'Review issue' })).toHaveCount(0)
+  const small = await card.boundingBox()
+  expect(small.height).toBeLessThan(45)
+  expect(small.width).toBeLessThan(open.width)
+  await page.screenshot({ path: 'test-results/progress-card-collapsed.png' })
+  await card.getByRole('button', { name: 'Expand message' }).press('Enter')
+  await expect(card).toContainText('index.lock')
+
+  // Dismissing a failure neither closes nor aborts the unfinished cherry-pick.
+  await card.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(card).toHaveCount(0)
+  expect(await page.evaluate(() => !!window.closedDialog)).toBe(false)
+  await page.screenshot({ path: 'test-results/progress-card-dismissed.png' })
+  await parked.click()
+  await card.getByRole('button', { name: 'Review issue' }).click()
+  await expect(page.getByText('Git index lock detected')).toBeVisible()
   await page.close()
 })
