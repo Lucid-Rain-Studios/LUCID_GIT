@@ -41,6 +41,8 @@ function component(file, mocks = {}, globals = {}) {
       name === '@/stores/backgroundRepoTaskStore' ? { useBackgroundRepoTaskStore: store({repoPath:null}) } :
       name === '@/stores/mergeWindowStore' ? { useMergeWindowStore: store({task:null}) } :
       name === '@/stores/prReviewStore' ? { usePRReviewStore: store({ busy: false, request: null }) } :
+      name === '@/stores/enginePluginStore' ? { useEnginePluginStore: store({ task: null, plan: null, outcome: null, openRequested: false }) } :
+      name === '@/lib/useEnginePluginNotice' ? { useEnginePluginNotice() {}, markEnginePluginsSeen() {} } :
       name === '@/lib/useOpenPRs' ? { useOpenPRs: () => [], findBranchPR: () => null } :
       name === '@/components/ui/VirtualRows' ? { VirtualRows, useRowPin() {} } :
       name === 'react-dom' ? { createPortal: node => node } :

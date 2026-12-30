@@ -32,6 +32,8 @@ import { notificationService } from '../services/NotificationService'
 import { desktopNotificationService } from '../services/DesktopNotificationService'
 import { webhookService } from '../services/WebhookService'
 import { unrealService } from '../services/UnrealService'
+import { enginePluginService } from '../services/EnginePluginService'
+import type { EnginePluginProgress } from '../enginePluginTypes'
 import { hookService } from '../services/HookService'
 import { settingsService } from '../services/SettingsService'
 import { terminalService } from '../services/TerminalService'
@@ -1184,6 +1186,61 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     await requireAdmin(repoPath)
     return unrealService.writeEngineConfig(repoPath)
   })
+
+  // Engine plugins live outside the repository, so none of these hold a repo slot.
+  const pluginProgress = (event: IpcMainInvokeEvent) => (progress: EnginePluginProgress) => {
+    if (!event.sender.isDestroyed()) event.sender.send(CHANNELS.EVT_ENGINE_PLUGINS_PROGRESS, progress)
+  }
+
+  handle(CHANNELS.UE_PLUGINS_OVERVIEW, (_event, repoPath: string) =>
+    enginePluginService.overview(repoPath)
+  )
+
+  handle(CHANNELS.UE_PLUGINS_OFFERED, (_event, repoPath: string) =>
+    enginePluginService.offered(repoPath)
+  )
+
+  handle(CHANNELS.UE_PLUGINS_SAVE_FOLDER, async (_event, repoPath: string, folderUrl: string) => {
+    await requireAdmin(repoPath)
+    return enginePluginService.saveFolder(repoPath, folderUrl)
+  })
+
+  handle(CHANNELS.UE_PLUGINS_LIST_ZIPS, async (_event, repoPath: string) => {
+    await requireAdmin(repoPath)
+    return enginePluginService.listZips(repoPath)
+  })
+
+  handle(CHANNELS.UE_PLUGINS_SHOW_IN_TOOLS, async (_event, repoPath: string, show: boolean) => {
+    await requireAdmin(repoPath)
+    return enginePluginService.setShowInTools(repoPath, show)
+  })
+
+  handle(CHANNELS.UE_PLUGINS_PUBLISH, async (event, repoPath: string, fileId: string) => {
+    await requireAdmin(repoPath)
+    return enginePluginService.publish(repoPath, fileId, pluginProgress(event))
+  })
+
+  handle(CHANNELS.UE_PLUGINS_CHOOSE_ENGINE, async (event, repoPath: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const result = await dialog.showOpenDialog(win ?? BrowserWindow.getFocusedWindow()!, {
+      properties: ['openDirectory'],
+      title: 'Select the Unreal Engine folder',
+    })
+    return result.canceled ? null : enginePluginService.chooseEngine(repoPath, result.filePaths[0])
+  })
+
+  handle(CHANNELS.UE_PLUGINS_CHECK, (_event, repoPath: string, fileId: string) =>
+    enginePluginService.check(repoPath, fileId)
+  )
+
+  handle(CHANNELS.UE_PLUGINS_INSTALL, async (event, repoPath: string, request: { fileId: string; token: string; names: string[] }) => {
+    if (!enginePluginService.isOpenToTeam(repoPath)) await requireAdmin(repoPath)
+    return enginePluginService.install(repoPath, request, pluginProgress(event))
+  })
+
+  handle(CHANNELS.UE_PLUGINS_CANCEL, () =>
+    enginePluginService.cancel()
+  )
 
   handle(CHANNELS.GIT_GET_IDENTITY, (_event, repoPath: string) =>
     gitService.getIdentity(repoPath)

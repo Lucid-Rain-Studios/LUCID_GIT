@@ -14,6 +14,7 @@ import { useNotificationStore } from '@/stores/notificationStore'
 import { usePRUnlockStore } from '@/stores/prUnlockStore'
 import { getTopBarSyncHandlers, getTopBarSyncSnapshot } from '@/lib/topBarSyncBridge'
 import { useStatusToastStore } from '@/stores/statusToastStore'
+import { useEnginePluginNotice } from '@/lib/useEnginePluginNotice'
 import { StatusToastStack } from '@/components/notifications/StatusToastStack'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
@@ -238,6 +239,7 @@ export function AppShell() {
 
   const { notifications, push: pushNotification, resolveRequest, clearResolveRequest } = useNotificationStore()
   const showStatusToast = useStatusToastStore(s => s.show)
+  useEnginePluginNotice(repoPath, () => setLeftTab('tools'))
 
   const { conflicts: forecastConflicts, enabled: forecastEnabled, lastPolledAt, error: forecastError, setConflicts: setForecastConflicts, setEnabled: setForecastEnabled } = useForecastStore()
 

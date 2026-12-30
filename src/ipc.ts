@@ -1,3 +1,4 @@
+import type { DriveZip, EngineInfo, EnginePluginConfig, EnginePluginInstallResult, EnginePluginOverview, EnginePluginPlan, EnginePluginProgress, PublishResult } from '../electron/enginePluginTypes'
 import { useBackgroundRepoTaskStore } from '@/stores/backgroundRepoTaskStore'
 import { useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { usePRReviewStore } from '@/stores/prReviewStore'
@@ -901,6 +902,17 @@ export interface LucidGitAPI {
   ueConfigStatus: (repoPath: string) => Promise<UEConfigStatus>
   ueWriteEditorConfig: (repoPath: string) => Promise<void>
   ueWriteEngineConfig: (repoPath: string) => Promise<void>
+  uePluginsOverview: (repoPath: string) => Promise<EnginePluginOverview>
+  uePluginsOffered: (repoPath: string) => Promise<string | null>
+  uePluginsSaveFolder: (repoPath: string, folderUrl: string) => Promise<EnginePluginConfig>
+  uePluginsListZips: (repoPath: string) => Promise<DriveZip[]>
+  uePluginsShowInTools: (repoPath: string, show: boolean) => Promise<EnginePluginConfig>
+  uePluginsPublish: (repoPath: string, fileId: string) => Promise<PublishResult>
+  /** Asks for the engine folder; null when the user cancels. */
+  uePluginsChooseEngine: (repoPath: string) => Promise<EngineInfo | null>
+  uePluginsCheck: (repoPath: string, fileId: string) => Promise<EnginePluginPlan>
+  uePluginsInstall: (repoPath: string, request: { fileId: string; token: string; names: string[] }) => Promise<EnginePluginInstallResult>
+  uePluginsCancel: () => Promise<void>
 
   // Git identity + locking config
   gitGetIdentity: (repoPath: string) => Promise<GitIdentity>
@@ -1021,6 +1033,7 @@ export interface LucidGitAPI {
 
   // Events: main → renderer — each returns an unsubscribe function
   onOperationProgress: (cb: (step: OperationStep) => void) => () => void
+  onEnginePluginsProgress: (cb: (progress: EnginePluginProgress) => void) => () => void
   onLockChanged: (cb: (event: { repoPath: string; locks: Lock[]; error?: string }) => void) => () => void
   onNotification: (cb: (notification: AppNotification) => void) => () => void
   onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void

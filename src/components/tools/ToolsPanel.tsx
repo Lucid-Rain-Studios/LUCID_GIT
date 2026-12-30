@@ -3,8 +3,10 @@ import { ipc, BranchInfo, CommitEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
 import { confirmCherryPick } from '@/lib/confirmCherryPick'
 import { useRepoStore } from '@/stores/repoStore'
+import { useEnginePluginStore } from '@/stores/enginePluginStore'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { VirtualRows } from '@/components/ui/VirtualRows'
+import { EnginePluginsSection } from '@/components/unreal/EnginePluginsSection'
 import { IndexRecoveryTool } from './IndexRecoveryTool'
 
 interface ToolsPanelProps {
@@ -15,7 +17,7 @@ interface ToolsPanelProps {
   onCherryPickConflict?: () => void
 }
 
-type ToolId = 'restore' | 'revert' | 'cherrypick' | 'reset' | 'help'
+type ToolId = 'restore' | 'revert' | 'cherrypick' | 'reset' | 'help' | 'plugins'
 
 const TOOLS: { id: ToolId; label: string; icon: string; desc: string }[] = [
   { id: 'restore',    label: 'Restore File',    icon: '↩', desc: 'Bring a file back to its state at any past commit' },
@@ -24,12 +26,30 @@ const TOOLS: { id: ToolId; label: string; icon: string; desc: string }[] = [
   { id: 'reset',      label: 'Reset to Commit',  icon: '⏮', desc: 'Move HEAD and optionally the index / working tree' },
   { id: 'help',       label: 'Index Recovery',   icon: '⚕', desc: 'Diagnose, repair and undo index repairs' },
 ]
+const PLUGINS_TOOL: typeof TOOLS[number] = { id: 'plugins', label: 'Engine Plugins', icon: '🧩', desc: "Install your team's Unreal Engine plugins" }
 
 export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRecoveryRequest = 0 }: ToolsPanelProps) {
-  const [activeTool, setActiveTool] = useState<ToolId>('restore')
+  const [pickedTool, setActiveTool] = useState<ToolId>('restore')
   useEffect(() => { if (indexRecoveryRequest > 0) setActiveTool('help') }, [indexRecoveryRequest])
   const opRun = useOperationStore(s => s.run)
   const bumpSyncTick = useRepoStore(s => s.bumpSyncTick)
+  const syncTick = useRepoStore(s => s.syncTick)
+
+  // Offered once an admin has published plugins, unless they turned it off. A pull can change either.
+  const [pluginsRepo, setPluginsRepo] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    ipc.uePluginsOffered(repoPath).then(offered => { if (current) setPluginsRepo(offered ? repoPath : null) }).catch(() => { if (current) setPluginsRepo(repoPath) }) // the tool explains an unreadable file
+    return () => { current = false }
+  }, [repoPath, syncTick])
+  const openPlugins = useEnginePluginStore(s => s.openRequested)
+  useEffect(() => {
+    if (!openPlugins) return
+    setActiveTool('plugins')
+    useEnginePluginStore.setState({ openRequested: false })
+  }, [openPlugins])
+  const showPlugins = pluginsRepo === repoPath
+  const activeTool = pickedTool === 'plugins' && !showPlugins ? 'restore' : pickedTool
 
   const run = async (label: string, fn: () => Promise<void>) => {
     try { await opRun(label, fn); bumpSyncTick(); onRefresh() } catch (e) { alert(String(e)) }
@@ -45,6 +65,14 @@ export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRec
         {TOOLS.map(t => (
           <ToolItem key={t.id} tool={t} active={activeTool === t.id} onClick={() => setActiveTool(t.id)} />
         ))}
+        {showPlugins && (
+          <>
+            <div style={{ padding: '14px 12px 6px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 600, color: '#4e5870', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+              Unreal
+            </div>
+            <ToolItem tool={PLUGINS_TOOL} active={activeTool === 'plugins'} onClick={() => setActiveTool('plugins')} />
+          </>
+        )}
         <div style={{ flex: 1 }} />
         <div style={{ padding: '10px 12px', fontFamily: 'var(--lg-font-ui)', fontSize: 10, fontWeight: 600, color: '#4e5870', letterSpacing: '0.1em', textTransform: 'uppercase', borderTop: '1px solid #252d42' }}>
           Reference
@@ -59,6 +87,14 @@ export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRec
         {activeTool === 'cherrypick' && <CherryPickTool repoPath={repoPath} onRefresh={onRefresh} onConflict={onCherryPickConflict} />}
         {activeTool === 'reset'      && <ResetTool      repoPath={repoPath} run={run} />}
         {activeTool === 'help'       && <IndexRecoveryTool key={repoPath} repoPath={repoPath} onRefresh={onRefresh} />}
+        {activeTool === 'plugins'    && (
+          <>
+            <ToolHeader title="Engine Plugins" desc="Install your team's plugins into this project's Unreal Engine. Close Unreal Editor first." />
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 18px' }}>
+              <EnginePluginsSection key={repoPath} repoPath={repoPath} tool />
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

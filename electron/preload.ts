@@ -314,6 +314,26 @@ const api = {
     ipcRenderer.invoke(CHANNELS.UE_WRITE_EDITOR_CONFIG, repoPath),
   ueWriteEngineConfig: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.UE_WRITE_ENGINE_CONFIG, repoPath),
+  uePluginsOverview: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_OVERVIEW, repoPath),
+  uePluginsOffered: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_OFFERED, repoPath),
+  uePluginsSaveFolder: (repoPath: string, folderUrl: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_SAVE_FOLDER, repoPath, folderUrl),
+  uePluginsListZips: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_LIST_ZIPS, repoPath),
+  uePluginsShowInTools: (repoPath: string, show: boolean) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_SHOW_IN_TOOLS, repoPath, show),
+  uePluginsPublish: (repoPath: string, fileId: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_PUBLISH, repoPath, fileId),
+  uePluginsChooseEngine: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_CHOOSE_ENGINE, repoPath),
+  uePluginsCheck: (repoPath: string, fileId: string) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_CHECK, repoPath, fileId),
+  uePluginsInstall: (repoPath: string, request: unknown) =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_INSTALL, repoPath, request),
+  uePluginsCancel: () =>
+    ipcRenderer.invoke(CHANNELS.UE_PLUGINS_CANCEL),
   gitGetIdentity: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_GET_IDENTITY, repoPath),
   gitLinkIdentity: (repoPath: string, login: string, name: string) =>
@@ -508,6 +528,11 @@ const api = {
     const handler = (_e: Electron.IpcRendererEvent, step: unknown) => cb(step)
     ipcRenderer.on(CHANNELS.EVT_OPERATION_PROGRESS, handler)
     return () => ipcRenderer.removeListener(CHANNELS.EVT_OPERATION_PROGRESS, handler)
+  },
+  onEnginePluginsProgress: (cb: (progress: unknown) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, progress: unknown) => cb(progress)
+    ipcRenderer.on(CHANNELS.EVT_ENGINE_PLUGINS_PROGRESS, handler)
+    return () => ipcRenderer.removeListener(CHANNELS.EVT_ENGINE_PLUGINS_PROGRESS, handler)
   },
   onLockChanged: (cb: (locks: unknown) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, locks: unknown) => cb(locks)

@@ -140,6 +140,16 @@ export const CHANNELS = {
   UE_CONFIG_STATUS:        'ue:config-status',
   UE_WRITE_EDITOR_CONFIG:  'ue:write-editor-config',
   UE_WRITE_ENGINE_CONFIG:  'ue:write-engine-config',
+  UE_PLUGINS_OVERVIEW:     'ue:plugins-overview',
+  UE_PLUGINS_OFFERED:      'ue:plugins-offered',
+  UE_PLUGINS_SAVE_FOLDER:  'ue:plugins-save-folder',
+  UE_PLUGINS_LIST_ZIPS:    'ue:plugins-list-zips',
+  UE_PLUGINS_SHOW_IN_TOOLS: 'ue:plugins-show-in-tools',
+  UE_PLUGINS_PUBLISH:      'ue:plugins-publish',
+  UE_PLUGINS_CHOOSE_ENGINE: 'ue:plugins-choose-engine',
+  UE_PLUGINS_CHECK:        'ue:plugins-check',
+  UE_PLUGINS_INSTALL:      'ue:plugins-install',
+  UE_PLUGINS_CANCEL:       'ue:plugins-cancel',
 
   // Git identity + locking config
   GIT_GET_IDENTITY:        'git:get-identity',
@@ -261,6 +271,7 @@ export const CHANNELS = {
 
   // Events: main → renderer (one-way via ipcRenderer.on)
   EVT_OPERATION_PROGRESS: 'evt:operation-progress',
+  EVT_ENGINE_PLUGINS_PROGRESS: 'evt:engine-plugins-progress',
   EVT_LOCK_CHANGED:       'evt:lock-changed',
   EVT_NOTIFICATION:       'evt:notification',
   EVT_UPDATE_AVAILABLE:   'evt:update-available',

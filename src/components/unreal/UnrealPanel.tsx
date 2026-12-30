@@ -4,6 +4,7 @@ import { ipc, UESetupStatus, UEPluginStatus, UEConfigStatus, GitIdentity } from 
 import { useRepoStore } from '@/stores/repoStore'
 import { useAuthStore } from '@/stores/authStore'
 import { cn } from '@/lib/utils'
+import { EnginePluginsSection } from './EnginePluginsSection'
 
 const PAK_WARN_BYTES = 500 * 1024 * 1024
 
@@ -121,6 +122,11 @@ export function UnrealPanel({ repoPath }: UnrealPanelProps) {
             {error}
           </div>
         )}
+
+        {/* ── Team engine plugins ────────────────────────────────── */}
+        <Section label="Engine plugins">
+          <EnginePluginsSection key={repoPath} repoPath={repoPath} />
+        </Section>
 
         {/* ── GitSourceControl plugin status ─────────────────────── */}
         <Section label="GitSourceControl Plugin (UEGitPlugin)">
