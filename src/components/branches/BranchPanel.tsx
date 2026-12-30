@@ -5,6 +5,7 @@ import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { useDialogStore } from '@/stores/dialogStore'
 import { usePRStore } from '@/stores/prStore'
+import { findBranchPR, useOpenPRs } from '@/lib/useOpenPRs'
 import { cn } from '@/lib/utils'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { ActionBtn } from '@/components/ui/ActionBtn'
@@ -285,10 +286,16 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
   const openPR = (branchName: string) => {
     if (!remoteUrl || !repoPath) return
     if (!parseGitHubSlug(remoteUrl)) return
-    openPRDialog(repoPath, branchName, remoteUrl)
+    openPRDialog(repoPath, branchName, remoteUrl, branchPR(branchName))
   }
 
   const ghSlug = remoteUrl ? parseGitHubSlug(remoteUrl) : null
+  const openPRs = useOpenPRs(ghSlug)
+  const branchPR = (branchName: string) => findBranchPR(openPRs, ghSlug, branchName)
+  const prButtonTitle = (branchName: string) => {
+    const pr = branchPR(branchName)
+    return pr ? `Edit PR #${pr.number}` : 'Create PR'
+  }
 
 
   useEffect(() => {
@@ -551,7 +558,7 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
                 {!isBusy && !isRenaming && (
                   <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity shrink-0">
                     {ghSlug && (
-                      <IconBtn title="Open PR on GitHub" onClick={() => openPR(branch.name)}>PR↗</IconBtn>
+                      <IconBtn title={prButtonTitle(branch.name)} onClick={() => openPR(branch.name)}>PR↗</IconBtn>
                     )}
                     {!branch.current && (
                       <IconBtn title={`Merge "${branch.name}" into ${currentBranch}`} onClick={() => onMergePreview(branch.name)}>
@@ -616,7 +623,7 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
                   {!isBusy && (
                     <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity shrink-0">
                       {ghSlug && (
-                        <IconBtn title="Open PR on GitHub" onClick={() => openPR(branch.displayName)}>PR↗</IconBtn>
+                        <IconBtn title={prButtonTitle(branch.displayName)} onClick={() => openPR(branch.displayName)}>PR↗</IconBtn>
                       )}
                       {!branch.hasLocal && (
                         <IconBtn
@@ -706,7 +713,7 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
           )}
           <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => openCompareOnGitHub(ctxMenu.branch.displayName)}>Compare on GitHub</button>
           <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => openBranchOnGitHub(ctxMenu.branch.displayName)}>View branch on GitHub</button>
-          <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => handleContextCreatePR(ctxMenu.branch.displayName)}>Create pull request</button>
+          <button className="w-full text-left px-3 py-1.5 hover:bg-lg-bg-secondary" onClick={() => handleContextCreatePR(ctxMenu.branch.displayName)}>{branchPR(ctxMenu.branch.displayName) ? 'Edit pull request' : 'Create pull request'}</button>
         </div>
       )}
 

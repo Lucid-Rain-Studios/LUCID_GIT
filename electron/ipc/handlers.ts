@@ -37,7 +37,7 @@ import { settingsService } from '../services/SettingsService'
 import { terminalService } from '../services/TerminalService'
 import { teamConfigService } from '../services/TeamConfigService'
 import { gitHubService } from '../services/GitHubService'
-import type { PRCreateArgs, PRListArgs, PRActionArgs, PRCompareArgs } from '../services/GitHubService'
+import type { PRCreateArgs, PRUpdateArgs, PRListArgs, PRActionArgs, PRCompareArgs } from '../services/GitHubService'
 import { prMonitorService } from '../services/PRMonitorService'
 import type { WebhookConfig, AppSettings, TeamConfig } from '../types'
 
@@ -1539,6 +1539,18 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     const token = await authService.getCurrentToken()
     if (!token) throw new Error('Not authenticated with GitHub')
     return gitHubService.createPR(token, args)
+  })
+
+  handle(CHANNELS.GITHUB_GET_PR, async (_event, args: PRActionArgs) => {
+    const token = await authService.getCurrentToken()
+    if (!token) throw new Error('Not authenticated with GitHub')
+    return gitHubService.getPR(token, args)
+  })
+
+  handle(CHANNELS.GITHUB_UPDATE_PR, async (_event, args: PRUpdateArgs) => {
+    const token = await authService.getCurrentToken()
+    if (!token) throw new Error('Not authenticated with GitHub')
+    return gitHubService.updatePR(token, args)
   })
 
   handle(CHANNELS.GITHUB_LIST_PRS, async (_event, args: PRListArgs) => {

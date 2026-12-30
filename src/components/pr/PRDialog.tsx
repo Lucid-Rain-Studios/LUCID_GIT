@@ -8,10 +8,11 @@ import { useAuthStore } from '@/stores/authStore'
 import { useStatusToastStore } from '@/stores/statusToastStore'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
+import { findBranchPR } from '@/lib/useOpenPRs'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function parseGitHubSlug(url: string): string | null {
+export function parseGitHubSlug(url: string): string | null {
   const m = url.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)
   return m ? m[1] : null
 }
@@ -24,7 +25,7 @@ function branchToTitle(branch: string): string {
     .trim()
 }
 
-function normalizeBranchName(branch: string): string {
+export function normalizeBranchName(branch: string): string {
   return branch.replace(/^refs\/heads\//, '').replace(/^origin\//, '')
 }
 
@@ -34,7 +35,7 @@ type Phase = 'form' | 'submitting' | 'success' | 'error'
 
 // ── Styled primitives ─────────────────────────────────────────────────────────
 
-function Label({ children }: { children: React.ReactNode }) {
+export function Label({ children }: { children: React.ReactNode }) {
   return (
     <div style={{
       fontFamily: 'var(--lg-font-ui)', fontSize: 11, fontWeight: 600,
@@ -45,7 +46,7 @@ function Label({ children }: { children: React.ReactNode }) {
   )
 }
 
-function TextInput({ value, onChange, placeholder, disabled, autoFocus }: {
+export function TextInput({ value, onChange, placeholder, disabled, autoFocus }: {
   value: string; onChange: (v: string) => void; placeholder?: string
   disabled?: boolean; autoFocus?: boolean
 }) {
@@ -71,7 +72,7 @@ function TextInput({ value, onChange, placeholder, disabled, autoFocus }: {
   )
 }
 
-function TextArea({ value, onChange, placeholder, disabled, rows = 4 }: {
+export function TextArea({ value, onChange, placeholder, disabled, rows = 4 }: {
   value: string; onChange: (v: string) => void; placeholder?: string
   disabled?: boolean; rows?: number
 }) {
@@ -97,7 +98,7 @@ function TextArea({ value, onChange, placeholder, disabled, rows = 4 }: {
   )
 }
 
-function SelectInput({ value, onChange, options, disabled }: {
+export function SelectInput({ value, onChange, options, disabled }: {
   value: string; onChange: (v: string) => void
   options: string[]; disabled?: boolean
 }) {
@@ -122,7 +123,7 @@ function SelectInput({ value, onChange, options, disabled }: {
   )
 }
 
-function Btn({ label, onClick, disabled, primary, danger }: {
+export function Btn({ label, onClick, disabled, primary, danger }: {
   label: string; onClick: () => void; disabled?: boolean; primary?: boolean; danger?: boolean
 }) {
   const color = danger ? '#e84545' : primary ? '#a78bfa' : undefined
@@ -140,7 +141,7 @@ function Btn({ label, onClick, disabled, primary, danger }: {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function PRDialog() {
-  const { open, repoPath, headBranch, remoteUrl, closeDialog } = usePRStore()
+  const { open, repoPath, headBranch, remoteUrl, openDialog, closeDialog } = usePRStore()
   const branches                     = useRepoStore(s => s.branches)
   const bumpPrTick                   = useRepoStore(s => s.bumpPrTick)
   const locks = useLockStore(s => s.locks)
@@ -247,6 +248,20 @@ export function PRDialog() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, requestClose])
 
+  // The caller's PR list may not have loaded yet. A branch gets one PR, so
+  // switch to editing if it already has one.
+  useEffect(() => {
+    if (!open || !repoPath || !headBranch || !remoteUrl || !owner || !repo) return
+    let cancelled = false
+    ipc.githubListPRs({ owner, repo })
+      .then(prs => {
+        const existing = findBranchPR(prs, `${owner}/${repo}`, headBranch)
+        if (!cancelled && existing && !submitting.current) openDialog(repoPath, headBranch, remoteUrl, existing)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [open, repoPath, headBranch, remoteUrl, owner, repo, openDialog])
+
   const overlayDismiss = useDialogOverlayDismiss(requestClose)
 
   const publishBranch = async () => {
@@ -296,6 +311,8 @@ export function PRDialog() {
       }
     } catch (e) {
       showStatusToast('PR creation failed.')
+      // The branch may already have a PR we had not seen; refresh the lists.
+      bumpPrTick()
       setError(String(e).replace(/^Error:\s*/, ''))
       setPhase('error')
     } finally {
@@ -522,7 +539,7 @@ function SuccessView({ result, onClose }: {
 
 // ── Branch chip ───────────────────────────────────────────────────────────────
 
-function BranchChip({ label, color }: { label: string; color: string }) {
+export function BranchChip({ label, color }: { label: string; color: string }) {
   return (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 5,
@@ -545,7 +562,7 @@ function BranchChip({ label, color }: { label: string; color: string }) {
 
 // ── Icon ──────────────────────────────────────────────────────────────────────
 
-function PRIcon() {
+export function PRIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style={{ color: '#a78bfa', flexShrink: 0 }}>
       <circle cx="4"  cy="4"  r="1.8" stroke="currentColor" strokeWidth="1.3" />

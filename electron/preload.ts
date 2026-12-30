@@ -448,6 +448,10 @@ const api = {
     ipcRenderer.invoke(CHANNELS.GITHUB_COMPARE_PR, args),
   publishPRBranch: (repoPath: string, branch: string, remoteUrl: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_PUBLISH_PR_BRANCH, repoPath, branch, remoteUrl),
+  githubGetPR: (args: { owner: string; repo: string; prNumber: number }) =>
+    ipcRenderer.invoke(CHANNELS.GITHUB_GET_PR, args),
+  githubUpdatePR: (args: { owner: string; repo: string; prNumber: number; title?: string; body?: string; base?: string }) =>
+    ipcRenderer.invoke(CHANNELS.GITHUB_UPDATE_PR, args),
   githubListPRs: (args: { owner: string; repo: string }) =>
     ipcRenderer.invoke(CHANNELS.GITHUB_LIST_PRS, args),
   githubPrFiles: (args: { owner: string; repo: string; prNumber: number }) =>

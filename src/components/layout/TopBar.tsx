@@ -33,6 +33,7 @@ import { RepositoryRefreshWarning } from './RepositoryRefreshWarning'
 import { RepositoryErrorIndicator } from './RepositoryErrorIndicator'
 import { usePerformanceStore } from '@/stores/performanceStore'
 import { pollWhileVisible } from '@/lib/visiblePolling'
+import { findBranchPR, useOpenPRs } from '@/lib/useOpenPRs'
 
 interface TopBarProps {
   onOpen:           () => void
@@ -354,6 +355,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
   const canPushNow = !mergeBusy && !updatingFromMain && canPush(hasFetched, sync?.behind ?? 0, sync?.ahead ?? 0, busyState, hasPublishedBranch, hasIntegrated)
   const canCreatePRNow = !mergeBusy && canCreatePR(!!ghSlug, currentBranch, busyState)
   const pushReason = updatingFromMain ? 'Update in progress' : pushDisabledReason(hasFetched, sync?.behind ?? 0, sync?.ahead ?? 0, busyState, hasPublishedBranch, hasIntegrated)
+  const branchPR = findBranchPR(useOpenPRs(ghSlug), ghSlug, currentBranch)
   const createPRReason = createPRDisabledReason(!!ghSlug, currentBranch, busyState)
 
   const doFetch = async () => {
@@ -453,12 +455,12 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
       pull: doTopBarPull,
       push: doPush,
       createPR: () => {
-        if (remoteUrl && canCreatePRNow) openPRDialog(repoPath, currentBranch, remoteUrl)
+        if (remoteUrl && canCreatePRNow) openPRDialog(repoPath, currentBranch, remoteUrl, branchPR)
       },
       updateFromMain: doUpdateFromMain,
     } : null)
     return () => setTopBarSyncHandlers(null)
-  }, [repoPath, remoteUrl, canCreatePRNow, currentBranch, doFetch, doTopBarPull, doPush, doUpdateFromMain, openPRDialog])
+  }, [repoPath, remoteUrl, canCreatePRNow, branchPR, currentBranch, doFetch, doTopBarPull, doPush, doUpdateFromMain, openPRDialog])
 
   const repoName = repoPath
     ? (repoPath.replace(/\\/g, '/').split('/').pop() ?? repoPath)
@@ -787,7 +789,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
             </>
           )}
 
-          {/* Git flow: Fetch|Pull → Update from main → Push → Create PR */}
+          {/* Git flow: Fetch|Pull → Update from main → Push → Create/Edit PR */}
           {repoPath && (
             <>
               <RepositoryRefreshWarning key={repoPath} />
@@ -836,7 +838,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
               <FlowArrow />
 
               <SyncBtn
-                label="Create PR"
+                label={branchPR ? 'Edit PR' : 'Create PR'}
                 icon={<PullRequestIcon />}
                 count={0}
                 countColor="#a78bfa"
@@ -846,7 +848,7 @@ export function TopBar({ onOpen, onClone, onAddAccount, onSynced, onMergeConflic
                 disabledReason={createPRReason}
                 onClick={() => {
                   if (!repoPath || !remoteUrl || !currentBranch || !canCreatePRNow) return
-                  openPRDialog(repoPath, currentBranch, remoteUrl)
+                  openPRDialog(repoPath, currentBranch, remoteUrl, branchPR)
                 }}
               />
             </>

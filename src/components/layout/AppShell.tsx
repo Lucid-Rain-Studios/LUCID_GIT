@@ -37,6 +37,7 @@ import { OverviewPanel } from '@/components/overview/OverviewPanel'
 import { DashboardPanel } from '@/components/dashboard/DashboardPanel'
 import { ChangelogPanel } from '@/components/changelog/ChangelogPanel'
 import { PRDialog } from '@/components/pr/PRDialog'
+import { PREditDialog } from '@/components/pr/PREditDialog'
 import { PRUnlockDialog } from '@/components/pr/PRUnlockDialog'
 import { RepoMapPanel } from '@/components/map/RepoMapPanel'
 import { ContentBrowserPanel } from '@/components/map/ContentBrowserPanel'
@@ -796,6 +797,7 @@ export function AppShell() {
       )}
 
       <PRDialog />
+      <PREditDialog />
       <PRUnlockDialog />
       <GlobalDialogs />
       <ErrorPanel

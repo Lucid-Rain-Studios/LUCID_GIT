@@ -687,10 +687,20 @@ export interface PullRequest {
   htmlUrl: string
   author: string
   headBranch: string
+  headRepo: string | null
   baseBranch: string
   draft: boolean
   createdAt: string
   updatedAt: string
+}
+
+export interface PullRequestDetails {
+  number: number
+  htmlUrl: string
+  title: string
+  body: string
+  baseBranch: string
+  state: 'open' | 'closed'
 }
 
 export interface GitHubRepo {
@@ -976,6 +986,8 @@ export interface LucidGitAPI {
   githubCreatePR: (args: { owner: string; repo: string; head: string; base: string; title: string; body: string; draft: boolean }) => Promise<{ number: number; htmlUrl: string; title: string }>
   githubComparePR: (args: { owner: string; repo: string; head: string; base: string }) => Promise<BranchDiffCommit[]>
   publishPRBranch: (repoPath: string, branch: string, remoteUrl: string) => Promise<void>
+  githubGetPR: (args: { owner: string; repo: string; prNumber: number }) => Promise<PullRequestDetails>
+  githubUpdatePR: (args: { owner: string; repo: string; prNumber: number; title?: string; body?: string; base?: string }) => Promise<{ number: number; htmlUrl: string; title: string }>
   githubListPRs:  (args: { owner: string; repo: string }) => Promise<PullRequest[]>
   githubPrFiles:  (args: { owner: string; repo: string; prNumber: number; expectedSha?: string }) => Promise<string[]>
   githubMergePR:  (args: { owner: string; repo: string; prNumber: number; repoPath: string; expectedSha: string }) => Promise<void>
@@ -1063,7 +1075,7 @@ const mergeConflictingCalls = new Set([
   'lfsRestore', 'lfsTrack', 'lfsUntrack', 'lfsMigrate', 'lfsLocksRepair',
   'cleanupGc', 'cleanupPruneLfs', 'cleanupShallow', 'cleanupUnshallow',
   'lockFile', 'unlockFile', 'unlockFiles', 'lockFolder', 'unlockFolderMine',
-  'githubMergePR', 'githubClosePR', 'githubCreatePR', 'publishPRBranch',
+  'githubMergePR', 'githubClosePR', 'githubCreatePR', 'githubUpdatePR', 'publishPRBranch',
 ])
 
 function wrapApi<T extends LucidGitAPI>(api: T, owner?: 'pr' | 'background'): T {

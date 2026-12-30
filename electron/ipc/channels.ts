@@ -214,6 +214,8 @@ export const CHANNELS = {
 
   // GitHub API
   GITHUB_CREATE_PR: 'github:create-pr',
+  GITHUB_GET_PR:    'github:get-pr',
+  GITHUB_UPDATE_PR: 'github:update-pr',
   GITHUB_COMPARE_PR: 'github:compare-pr',
   GIT_PUBLISH_PR_BRANCH: 'git:publish-pr-branch',
   GITHUB_LIST_PRS:  'github:list-prs',

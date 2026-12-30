@@ -160,13 +160,13 @@ test('progress cards collapse and dismiss, stay reachable, and reopen for a new 
 })
 
 test('cherry-pick accepts one side for every file, with per-file choices collapsed by default', async () => {
-  const page = await mount({ cherry: true, cherryPaths: ['a.umap', 'b.umap', 'c.umap'] })
+  const page = await mount({ cherry: true, cherryPaths: ['a.umap', 'b.umap', 'Content/Inferius/Maps/00_Abyss/Streaming_Levels/00_TheAbyss_Sub_01_StartingArea.umap'] })
   const yours = page.getByRole('button', { name: 'Accept yours' })
   const incoming = page.getByRole('button', { name: 'Accept incoming' })
   const section = page.getByRole('button', { name: 'Choose file by file' })
   const complete = page.getByRole('button', { name: 'Complete cherry-pick' })
   await expect(section).toHaveAttribute('aria-expanded', 'false')
-  await expect(page.getByRole('button', { name: 'Keep cherry-picked' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Incoming for b.umap' })).toHaveCount(0)
   await expect(complete).toBeDisabled()
   await yours.click()
   await expect(yours).toHaveAttribute('aria-pressed', 'true')
@@ -177,14 +177,28 @@ test('cherry-pick accepts one side for every file, with per-file choices collaps
 
   // A single file can still differ from the side accepted for the rest.
   await section.click()
-  await page.getByRole('button', { name: 'Keep recovery', exact: true }).nth(1).click()
+  await page.getByRole('button', { name: 'Yours for b.umap' }).click()
+  const details = page.getByRole('button', { name: 'Details for b.umap' })
+  const card = page.getByTitle('Use incoming version for b.umap')
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await expect(card).toHaveCount(0)
+  const row = await details.locator('..').boundingBox()
+  expect(row.height).toBeLessThan(30)
+  await details.click()
+  await expect(card).toBeVisible()
+  await page.getByRole('button', { name: /^Details for Content/ }).click()
   await expect(incoming).toHaveAttribute('aria-pressed', 'false')
   await expect(section).toContainText('1 yours · 2 incoming')
+  await page.waitForTimeout(250) // let the highlight transition finish
   await page.screenshot({ path: 'test-results/cherry-pick-file-by-file.png' })
+  await details.click()
+  await expect(card).toHaveCount(0)
+  const name = page.getByText('00_TheAbyss_Sub_01_StartingArea.umap', { exact: true })
+  expect(await name.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   await section.click()
   await complete.click()
   await expect.poll(() => page.evaluate(() => window.resolutions)).toEqual([
-    ['repo', 'a.umap', 'theirs'], ['repo', 'b.umap', 'ours'], ['repo', 'c.umap', 'theirs'],
+    ['repo', 'a.umap', 'theirs'], ['repo', 'b.umap', 'ours'], ['repo', 'Content/Inferius/Maps/00_Abyss/Streaming_Levels/00_TheAbyss_Sub_01_StartingArea.umap', 'theirs'],
   ])
   await page.close()
 })

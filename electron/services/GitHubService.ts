@@ -18,6 +18,22 @@ export interface PRResult {
   title: string
 }
 
+export interface PRDetails extends PRResult {
+  body: string
+  baseBranch: string
+  state: 'open' | 'closed'
+}
+
+// Omitted fields keep their current value on GitHub.
+export interface PRUpdateArgs {
+  owner: string
+  repo: string
+  prNumber: number
+  title?: string
+  body?: string
+  base?: string
+}
+
 export type PRCompareArgs = Pick<PRCreateArgs, 'owner' | 'repo' | 'head' | 'base'>
 export interface PRCompareCommit {
   hash: string
@@ -34,6 +50,7 @@ export interface PullRequest {
   headSha: string
   baseSha: string
   headBranch: string
+  headRepo: string | null   // owner/name; differs from the target repo for fork PRs
   baseBranch: string
   draft: boolean
   createdAt: string
@@ -225,6 +242,25 @@ class GitHubService {
       title: args.title,
       body: args.body,
       draft: args.draft,
+    }).finally(() => this.expirePRCache(args.owner, args.repo)) as { number: number; html_url: string; title: string }
+    return { number: data.number, htmlUrl: data.html_url, title: data.title }
+  }
+
+  async getPR(token: string, args: PRActionArgs): Promise<PRDetails> {
+    const data = await ghFetch(token, `/repos/${args.owner}/${args.repo}/pulls/${args.prNumber}`) as {
+      number: number; html_url: string; title: string; body: string | null; state: 'open' | 'closed'; base: { ref: string }
+    }
+    return {
+      number: data.number, htmlUrl: data.html_url, title: data.title,
+      body: data.body ?? '', baseBranch: data.base.ref, state: data.state,
+    }
+  }
+
+  async updatePR(token: string, args: PRUpdateArgs): Promise<PRResult> {
+    const data = await ghFetch(token, `/repos/${args.owner}/${args.repo}/pulls/${args.prNumber}`, 'PATCH', {
+      title: args.title,
+      body: args.body,
+      base: args.base,
     }) as { number: number; html_url: string; title: string }
     this.expirePRCache(args.owner, args.repo)
     return { number: data.number, htmlUrl: data.html_url, title: data.title }
@@ -256,7 +292,7 @@ class GitHubService {
       number: number; title: string; html_url: string; draft: boolean
       created_at: string; updated_at: string
       user: { login: string }
-      head: { ref: string; sha: string }
+      head: { ref: string; sha: string; repo?: { full_name: string } | null }
       base: { ref: string; sha: string }
     }>
     try {
@@ -286,6 +322,7 @@ class GitHubService {
       headSha: pr.head.sha,
       baseSha: pr.base.sha,
       headBranch: pr.head.ref,
+      headRepo: pr.head.repo?.full_name ?? null,
       baseBranch: pr.base.ref,
       draft: pr.draft,
       createdAt: pr.created_at,

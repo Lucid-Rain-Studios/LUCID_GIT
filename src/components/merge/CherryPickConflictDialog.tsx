@@ -6,7 +6,7 @@ import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { cn } from '@/lib/utils'
 import { FilePathText } from '@/components/ui/FilePathText'
-import { OFFSCREEN_CARD } from '@/lib/offscreen'
+import { OFFSCREEN_ROW } from '@/lib/offscreen'
 import { ActionBtn } from '@/components/ui/ActionBtn'
 import { useDialogOverlayDismiss } from '@/lib/useDialogOverlayDismiss'
 
@@ -70,6 +70,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   const working = task.running
   const [choices, setChoices] = useState<Record<string, 'ours' | 'theirs'>>({})
   const [showFiles, setShowFiles] = useState(false)
+  const [detailed, setDetailed] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     if (!repoPath) return
@@ -102,6 +103,11 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   const theirsCount = conflicts.filter(c => choices[c.path] === 'theirs').length
   const chosenCount = oursCount + theirsCount
   const allChoicesMade = conflicts.length > 0 && chosenCount === conflicts.length
+  const toggleDetails = (path: string) => setDetailed(prev => {
+    const next = new Set(prev)
+    if (!next.delete(path)) next.add(path)
+    return next
+  })
   const chooseAll = (choice: 'ours' | 'theirs') =>
     setChoices(Object.fromEntries(conflicts.map(c => [c.path, choice])))
 
@@ -333,11 +339,20 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                 )}
               </button>
               {showFiles && conflicts.map(file => (
-                <div key={file.path} className="px-4 py-3 border-b border-lg-border/50" style={OFFSCREEN_CARD}>
-                  {/* File name row */}
-                  <div className="flex items-center gap-2 mb-2">
+                <div key={file.path} className="px-4 py-1.5 border-b border-lg-border/50" style={OFFSCREEN_ROW}>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-expanded={detailed.has(file.path)}
+                      aria-label={`Details for ${file.path}`}
+                      title={detailed.has(file.path) ? 'Hide details' : 'Show details'}
+                      onClick={() => toggleDetails(file.path)}
+                      className="shrink-0 w-5 h-6 rounded text-[11px] font-mono text-lg-text-secondary hover:text-lg-text-primary hover:bg-lg-bg-secondary transition-colors"
+                    >
+                      {detailed.has(file.path) ? '▾' : '▸'}
+                    </button>
                     <span className="text-sm">{TYPE_ICON[file.type]}</span>
-                    <FilePathText path={file.path} className="flex-1 text-xs font-mono text-lg-text-primary truncate" />
+                    <FilePathText path={file.path} displayText={file.path.split('/').pop()} className="flex-1 min-w-0 text-xs font-mono text-lg-text-primary truncate" />
                     <span className={cn(
                       'shrink-0 px-1.5 py-0.5 rounded text-[9px] font-mono',
                       file.conflictType === 'content'
@@ -348,13 +363,38 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                     )}>
                       {CONFLICT_LABEL[file.conflictType]}
                     </span>
+                    {([
+                      { choice: 'ours', label: 'Yours', title: `Keep ${currentBranch}` },
+                      { choice: 'theirs', label: 'Incoming', title: 'Keep cherry-picked' },
+                    ] as const).map(({ choice, label, title }) => (
+                      <button
+                        key={choice}
+                        type="button"
+                        aria-pressed={choices[file.path] === choice}
+                        aria-label={`${label} for ${file.path}`}
+                        title={title}
+                        disabled={working}
+                        onClick={() => setChoices(prev => ({ ...prev, [file.path]: choice }))}
+                        className={cn(
+                          'shrink-0 px-2 h-6 text-[10px] font-mono border rounded transition-colors disabled:opacity-40',
+                          choices[file.path] === choice
+                            ? choice === 'ours'
+                              ? 'border-lg-success text-lg-success bg-lg-success/10'
+                              : 'border-lg-accent text-lg-accent bg-lg-accent/10'
+                            : 'border-lg-border text-lg-text-secondary hover:border-lg-accent/60'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
 
                   {/* Contributor comparison (click a side to preselect resolution) */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {detailed.has(file.path) && <div className="grid grid-cols-2 gap-2 mt-1.5 mb-1">
+                    <div className="col-span-2 text-[10px] font-mono text-lg-text-secondary [overflow-wrap:anywhere]">{file.path}</div>
                     {([
-                      { label: 'Ours', info: file.ours, choice: 'ours' as const },
-                      { label: 'Theirs', info: file.theirs, choice: 'theirs' as const },
+                      { label: 'Yours', info: file.ours, choice: 'ours' as const },
+                      { label: 'Incoming', info: file.theirs, choice: 'theirs' as const },
                     ] as const).map(({ label, info, choice }) => (
                       <button
                         key={label}
@@ -386,35 +426,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                         </div>
                       </button>
                     ))}
-                  </div>
-
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-[10px] font-mono text-lg-text-secondary">Preferred resolution:</span>
-                    <button
-                      disabled={working}
-                      onClick={() => setChoices(prev => ({ ...prev, [file.path]: 'ours' }))}
-                      className={cn(
-                        'px-2 h-6 text-[10px] font-mono border rounded',
-                        choices[file.path] === 'ours'
-                          ? 'border-lg-success text-lg-success bg-lg-success/10'
-                          : 'border-lg-border text-lg-text-secondary'
-                      )}
-                    >
-                      Keep {currentBranch}
-                    </button>
-                    <button
-                      disabled={working}
-                      onClick={() => setChoices(prev => ({ ...prev, [file.path]: 'theirs' }))}
-                      className={cn(
-                        'px-2 h-6 text-[10px] font-mono border rounded',
-                        choices[file.path] === 'theirs'
-                          ? 'border-lg-accent text-lg-accent bg-lg-accent/10'
-                          : 'border-lg-border text-lg-text-secondary'
-                      )}
-                    >
-                      Keep cherry-picked
-                    </button>
-                  </div>
+                  </div>}
                 </div>
               ))}
             </div>

@@ -25,6 +25,7 @@ import {
   pushDisabledReason,
 } from '@/lib/syncButtonLogic'
 import { getTopBarSyncHandlers, getTopBarSyncSnapshot, onTopBarSyncChanged, hasBranchIntegrated, markBranchIntegrated } from '@/lib/topBarSyncBridge'
+import { findBranchPR, useOpenPRs } from '@/lib/useOpenPRs'
 import { VirtualRows } from '@/components/ui/VirtualRows'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { ActionBtn, ActionTab } from '@/components/ui/ActionBtn'
@@ -248,6 +249,7 @@ export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
   const fetching = useFetchBusy(repoPath)
   const busyState = fetching && effectiveBusy === 'idle' ? 'fetch' : effectiveBusy
   const canCreatePRNow = canCreatePR(!!ghSlug, currentBranch, busyState)
+  const branchPR = findBranchPR(useOpenPRs(ghSlug), ghSlug, currentBranch)
   const stalePull = behind > 0 && (lastPull === null || Date.now() - lastPull > TWO_DAYS)
   void topBarTick
 
@@ -333,12 +335,13 @@ export function DashboardPanel({ repoPath, onNavigate }: DashboardPanelProps) {
         onGoChanges={() => onNavigate('timeline')}
         onDeepConflictCheck={() => runPotentialConflictCheck('deep')}
         canCreatePR={canCreatePRNow}
+        branchPR={branchPR}
         onOpenPR={() => {
           if (usingTopBarState && topBarHandlers) {
             topBarHandlers.createPR()
             return
           }
-          if (remoteUrl && canCreatePRNow) openPRDialog(repoPath, currentBranch, remoteUrl)
+          if (remoteUrl && canCreatePRNow) openPRDialog(repoPath, currentBranch, remoteUrl, branchPR)
         }}
       />
 
@@ -387,7 +390,7 @@ interface FlowStepDef {
 function DailyFlowStrip({
   sync, staged, unstaged, busy, hasFetched, hasIntegrated = false, ghSlug, currentBranch, defaultBranch, updatingFromMain,
   conflictReport, conflictChecking,
-  onFetch, onPull, onPush, onUpdateFromMain, onGoChanges, onDeepConflictCheck, onOpenPR, canCreatePR,
+  onFetch, onPull, onPush, onUpdateFromMain, onGoChanges, onDeepConflictCheck, onOpenPR, canCreatePR, branchPR = null,
 }: {
   sync: SyncStatus | null
   staged: number; unstaged: number
@@ -402,6 +405,7 @@ function DailyFlowStrip({
   conflictChecking: 'lightweight' | 'deep' | null
   onFetch: () => void; onPull: () => void; onPush: () => void; onUpdateFromMain: () => void
   onGoChanges: () => void; onDeepConflictCheck: () => void; onOpenPR: () => void; canCreatePR: boolean
+  branchPR?: PullRequest | null
 }) {
   const behind     = sync?.behind ?? 0
   const ahead      = sync?.ahead  ?? 0
@@ -493,12 +497,14 @@ function DailyFlowStrip({
       ],
     },
     {
-      n: 3, label: 'Open PR',
-      sub: ghSlug
+      n: 3, label: branchPR ? 'PR open' : 'Open PR',
+      sub: branchPR
+        ? `#${branchPR.number} · ${currentBranch} into ${branchPR.baseBranch}`
+        : ghSlug
         ? `Merge ${currentBranch} into ${sync?.remoteBranch ?? 'main'}`
         : 'No GitHub remote detected',
       state: 'neutral',
-      btns: ghSlug ? [{ label: 'Create PR', color: '#a78bfa', disabled: !canCreatePR, disabledReason: createPRDisabledReason(!!ghSlug, currentBranch, busy), onClick: onOpenPR }] : undefined,
+      btns: ghSlug ? [{ label: branchPR ? 'Edit PR' : 'Create PR', color: '#a78bfa', disabled: !canCreatePR, disabledReason: createPRDisabledReason(!!ghSlug, currentBranch, busy), onClick: onOpenPR }] : undefined,
     },
   ]
 
