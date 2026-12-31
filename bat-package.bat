@@ -16,7 +16,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo [1/4] Installing dependencies...
+echo [1/3] Installing dependencies...
 call :stop_dev_processes
 call npm ci --include=dev
 if errorlevel 1 (
@@ -30,15 +30,7 @@ if not exist "node_modules\typescript\bin\tsc" (
 )
 echo.
 
-echo [2/4] Building app...
-call npm run build
-if errorlevel 1 (
-  echo ERROR: Build failed.
-  exit /b 1
-)
-echo.
-
-echo [3/4] Packaging installer artifacts...
+echo [2/3] Building app and packaging installer artifacts...
 call npm run package
 if errorlevel 1 (
   echo ERROR: Packaging failed.
@@ -46,7 +38,7 @@ if errorlevel 1 (
 )
 for /f "tokens=*" %%v in ('node -e "process.stdout.write(require('./package.json').version)"') do set VERSION=%%v
 echo.
-echo [4/4] Build complete for version: v!VERSION!
+echo [3/3] Build complete for version: v!VERSION!
 echo.
 echo Done. Upload these files from Build\ to a GitHub release if doing manual release:
 echo   - latest.yml
