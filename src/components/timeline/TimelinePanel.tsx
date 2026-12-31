@@ -7,6 +7,7 @@ import { isLocalizationFile } from '../../../electron/localizationTypes'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ipc, CommitEntry, CommitFileChange, BranchInfo, BlameEntry, FileStatus, DiffContent } from '@/ipc'
+import { routePausedOperation } from '@/stores/conflictStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { useRepoStore } from '@/stores/repoStore'
 import { useLockStore } from '@/stores/lockStore'
@@ -1249,7 +1250,9 @@ function LeftCommitRow({ node, selected, repoPath, remoteUrl, onRefresh, onClick
     try {
       await opRun('Reverting commit…', () => ipc.gitRevert(repoPath, commit.hash, false))
       bumpSyncTick(); onRefresh()
-    } catch (e) { await dialog.alert({ title: 'Revert failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Revert failed', message: String(e) })
+    }
   }
 
   const handleCreateBranch = async () => {
@@ -1271,7 +1274,9 @@ function LeftCommitRow({ node, selected, repoPath, remoteUrl, onRefresh, onClick
       if (!await confirmCherryPick(repoPath, commit.hash, commit.message)) return
       await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, commit.hash))
       bumpSyncTick(); onRefresh()
-    } catch (e) { await dialog.alert({ title: 'Cherry-pick failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Cherry-pick failed', message: String(e) })
+    }
   }
 
   const handleUndoCommit = async () => {

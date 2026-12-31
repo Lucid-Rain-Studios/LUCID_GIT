@@ -43,14 +43,18 @@ if (args.Length == 1 && args[0] == "--worker")
             var request = JObject.Parse(line);
             id = request.Value<string>("id") ?? throw new InvalidDataException("Missing request identity.");
             string Need(string name) => request.Value<string>(name) ?? throw new InvalidDataException("Missing asset path.");
-            PackageFolders Folders() => new(((JObject)request["mounts"]!).Properties().ToDictionary(item => item.Name, item => item.Value.Value<string>()!));
+            // Replacements come from a file: their number is not bounded by the request line.
+            PackageFolders Folders() => new(((JObject)request["mounts"]!).Properties().ToDictionary(item => item.Name, item => item.Value.Value<string>()!),
+                request.Value<string>("replacements") is { } list ? JObject.Parse(File.ReadAllText(list)).Properties().ToDictionary(item => item.Name, item => item.Value.Value<string>()) : null);
             if (request.Value<string>("geometry") is { } geometry)
             {
                 if (request.Value<string>("library") is { Length: > 0 } library) MeshReader.UseLibrary(library);
                 response = new JObject { ["id"] = id, ["document"] = geometry == "level"
                     ? LevelReader.Read(Need("file"), request.Value<string>("before"), File.ReadAllLines(Need("list")), Folders(), Math.Clamp(request.Value<int>("seconds"), 1, 20), request.Value<bool>("surfaces"))
                     : geometry == "materials"
-                    ? MaterialReader.Read(request["packages"]!.Values<string>().OfType<string>().Take(64).ToArray(), Folders(), Math.Clamp(request.Value<int>("size"), 64, 2048))
+                    ? MaterialReader.Read(request["packages"]!.Values<string>().OfType<string>().Take(64).ToArray(), Folders(), Math.Clamp(request.Value<int>("size"), 64, 2048), request.Value<bool>("detail"), request.Value<bool>("files"), request["held"]?.Values<string>().OfType<string>().ToHashSet())
+                    : geometry == "shapes"
+                    ? MeshReader.Shapes(request["packages"]!.Values<string>().OfType<string>().Take(32).ToArray(), request["limits"]!.Values<int>().ToArray(), Folders())
                     : MeshReader.Surface(Need("file"), Math.Clamp(request.Value<int>("maxTriangles"), 0, 500_000)) };
             }
             else response = new JObject { ["id"] = id, ["document"] = Extract(request.Value<string>("file") ?? throw new InvalidDataException("Missing asset path."), request.Value<bool>("packagesOnly")) };

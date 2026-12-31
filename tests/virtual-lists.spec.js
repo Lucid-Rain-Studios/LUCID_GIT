@@ -24,7 +24,7 @@ test.beforeAll(async () => {
   `, loader: 'tsx', resolveDir: root }, alias: { '@': path.join(root, 'src') }, define: { __APP_VERSION__: '"test"' }, outfile: path.join(dir, 'app.js'), bundle: true, format: 'esm' })
   server = http.createServer((req, res) => {
     if (req.url === '/') { res.setHeader('Content-Type', 'text/html'); return res.end(`<link rel="stylesheet" href="/app.css"><style>html,body{margin:0}</style><div id="root"></div><script>
-      window.lucidGit=new Proxy({mergeInProgress:async()=>false},{get:(o,k)=>o[k]||(()=>Promise.resolve(null))});</script><script type="module" src="/app.js"></script>`) }
+      window.lucidGit=new Proxy({mergeInProgress:async()=>false,pausedOperation:async()=>null},{get:(o,k)=>o[k]||(()=>Promise.resolve(null))});</script><script type="module" src="/app.js"></script>`) }
     if (!['/app.js', '/app.css'].includes(req.url)) return res.writeHead(404).end()
     res.setHeader('Content-Type', req.url.endsWith('.js') ? 'text/javascript' : 'text/css'); res.end(fs.readFileSync(path.join(dir, req.url.slice(1))))
   })

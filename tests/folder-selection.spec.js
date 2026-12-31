@@ -54,6 +54,7 @@ test('folder checkboxes update commit selection recursively, including collapsed
       window.gitWrites = []
       window.lucidGit = {
         mergeInProgress: async () => null,
+        pausedOperation: async () => null,
         stage: async () => window.gitWrites.push('stage'),
         unstage: async () => window.gitWrites.push('unstage'),
       }

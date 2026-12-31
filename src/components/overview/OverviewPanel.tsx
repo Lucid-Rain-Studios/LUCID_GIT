@@ -536,6 +536,12 @@ function AdminPRsCard({ prs, ghSlug, repoPath, loading, error, onRefresh }: {
                     <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499' }}>{pr.author}</span>
                     <span style={{ color: '#283047', fontSize: 9.5 }}>·</span>
                     <span style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 10, color: '#7b8499' }}>{timeAgoStr(pr.updatedAt)}</span>
+                    {pr.fromFork && (
+                      <span title={'From another repository' + (pr.headRepo ? ' (' + pr.headRepo + ')' : '') + '. It can only be closed.'} style={{
+                        fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 600, color: 'var(--lg-warning)',
+                        border: '1px solid currentColor', borderRadius: 3, padding: '0 4px', letterSpacing: '0.05em',
+                      }}>FORK</span>
+                    )}
                     {pr.draft && (
                       <span style={{
                         fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 600,

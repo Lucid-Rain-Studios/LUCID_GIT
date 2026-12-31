@@ -32,7 +32,7 @@ export function ResolveDialog({
   const bumpPrTick      = useRepoStore(s => s.bumpPrTick)
   const bumpSyncTick    = useRepoStore(s => s.bumpSyncTick)
   const refreshStatus   = useRepoStore(s => s.refreshStatus)
-  const [choice, setChoice] = useState<'accept' | 'decline'>('accept')
+  const [choice, setChoice] = useState<'accept' | 'decline'>(pr.fromFork ? 'decline' : 'accept')
   const [expanded, setExpanded] = useState(false)
   const showStatusToast = useStatusToastStore(s => s.show)
   const [conflicts, setConflicts] = useState<ConflictPreviewFile[]>([])
@@ -62,6 +62,7 @@ export function ResolveDialog({
   // Fetch the latest remote refs once so the conflict / commit previews below
   // reflect the PR's current state rather than a stale local snapshot.
   useEffect(() => {
+    if (pr.fromFork) return
     let cancelled = false
     setRefsFetched(false)
     ipc.fetch(repoPath)
@@ -69,7 +70,7 @@ export function ResolveDialog({
       .then(() => { if (!cancelled) setRefsFetched(true) })
       .catch(error => { if (!cancelled) { setConflictError(String(error)); setConflictLoading(false); setBranchDiffError(String(error)); setBranchDiffLoading(false) } })
     return () => { cancelled = true }
-  }, [repoPath, pr.headSha, pr.baseSha])
+  }, [repoPath, pr.headSha, pr.baseSha, pr.fromFork])
 
   useEffect(() => {
     if (choice !== 'accept' || !refsFetched) return
@@ -246,9 +247,9 @@ export function ResolveDialog({
         <span className="pr-review-number">#{pr.number}</span><h2>{pr.title}</h2><span className="pr-review-pill">{merged ? 'Merged' : busy ? 'Merging...' : 'Open'}</span>
         <span className="pr-review-spacer" />
         <button aria-label={expanded ? 'Restore PR review size' : 'Expand PR review'} aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? 'Restore' : 'Expand'}</button>
-        <details className="pr-review-pr-menu"><summary aria-label="Pull request actions">⋮</summary>
+        {!pr.fromFork && <details className="pr-review-pr-menu"><summary aria-label="Pull request actions">⋮</summary>
           <button disabled={busy || outcome === 'success'} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setChoice(choice === 'accept' ? 'decline' : 'accept') }}>{choice === 'accept' ? 'Close PR' : 'Review merge'}</button>
-        </details>
+        </details>}
         <button aria-label={busy || outcome ? "Hide progress" : "Close PR review"} onClick={dismissReview}>×</button>
       </header>
       {operationError && <div className="pr-operation-error" role="alert">{operationError}</div>}
@@ -257,7 +258,7 @@ export function ResolveDialog({
         loading={!refsFetched || conflictLoading || branchDiffLoading} error={conflictError || branchDiffError}
         conflicts={conflicts} choices={conflictChoices} busy={busy}
         onChoose={(path, side) => setConflictChoices(previous => ({ ...previous, [path]: side }))} />
-        : <div className="pr-review-decline-warning">This will close PR #{pr.number} without merging. The branch will remain intact.<div style={{ marginTop: 14 }}><button disabled={busy} onClick={() => setChoice('accept')}>Back to review</button></div></div>}
+        : <div className="pr-review-decline-warning">{pr.fromFork && <p style={{ margin: '0 0 12px' }}>This pull request comes from another repository{pr.headRepo ? ` (${pr.headRepo})` : ''}. Only branches of {ghSlug} can be merged.</p>}This will close PR #{pr.number} without merging. The branch will remain intact.{!pr.fromFork && <div style={{ marginTop: 14 }}><button disabled={busy} onClick={() => setChoice('accept')}>Back to review</button></div>}</div>}
       <footer className="pr-review-footer">
         <span role="status">{busy ? stage : merged ? 'Merged' : choice === 'accept' ? reviewStatus : 'Close without merging'}</span><span className="pr-review-spacer" />
         {!expanded && <small className="pr-review-resize-note">Drag bottom-right corner to resize</small>}

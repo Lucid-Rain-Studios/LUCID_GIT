@@ -387,7 +387,7 @@ export function BranchPanel({ onMergePreview, onRefresh }: BranchPanelProps) {
       const normSelected = selected.replace(/^origin\//, '')
       const presenceEntries = presenceEntriesFrom(presenceFile)
       const branchPresence = presenceEntries.filter(e => e.branch.replace(/^origin\//, '') === normSelected)
-      const branchPrs = (prs as PullRequest[]).filter(pr => pr.headBranch === selected)
+      const branchPrs = (prs as PullRequest[]).filter(pr => pr.headBranch === normSelected && !pr.fromFork)
       const touchedFiles = new Set((diff?.files ?? []).map(f => f.path))
       const overlapWarnings = presenceEntries
         .filter(e => e.branch !== selected)

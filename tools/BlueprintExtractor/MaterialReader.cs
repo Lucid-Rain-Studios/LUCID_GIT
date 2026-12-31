@@ -12,8 +12,11 @@ using UAssetAPI.PropertyTypes.Structs;
 using UAssetAPI.UnrealTypes;
 
 /// <summary>Project folders that package paths such as /Game/Rocks/SM_Rock resolve to.</summary>
-sealed class PackageFolders(Dictionary<string, string> mounts)
+sealed class PackageFolders(Dictionary<string, string> mounts, Dictionary<string, string?>? replaced = null)
 {
+    /// <summary>Files to read from elsewhere, such as an earlier revision. An empty entry means the file did not exist.</summary>
+    readonly Dictionary<string, string?> replacements = (replaced ?? []).ToDictionary(item => Path.GetFullPath(item.Key), item => item.Value, StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, string> origins = new(StringComparer.OrdinalIgnoreCase);
     const int MaxRedirector = 16 * 1024;
     readonly Dictionary<string, string> folders = mounts.ToDictionary(item => item.Key, item => Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.Value)) + Path.DirectorySeparatorChar, StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, string?> located = new();
@@ -35,8 +38,14 @@ sealed class PackageFolders(Dictionary<string, string> mounts)
         var end = package.IndexOf('/', 1);
         if (end < 0 || !folders.TryGetValue(package[..(end + 1)], out var folder)) return null;
         var file = Path.GetFullPath(folder + package[(end + 1)..] + ".uasset");
-        return file.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && File.Exists(file) ? file : null;
+        if (!file.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) return null;
+        origins[package] = file;
+        return replacements.TryGetValue(file, out var other) ? other : File.Exists(file) ? file : null;
     }
+
+    /// <summary>Where a package is, or would be, in the project, whatever is read in its place.</summary>
+    public string? Origin(string package) { Locate(package); return origins.GetValueOrDefault(package); }
+    public bool Replaced(string package) => Origin(package) is { } file && replacements.ContainsKey(file);
 
     static string? Redirected(string file)
     {
@@ -64,16 +73,24 @@ static partial class MaterialReader
 {
     const int MaxEncoded = 20 * 1024 * 1024;
     sealed record Candidate(string Name, string? Texture, float[]? Color, int Distance);
-    sealed record Graph(List<Candidate> BaseColor);
+    sealed record Graph(List<Candidate> BaseColor, List<Candidate> Normal);
 
-    public static JObject Read(string[] packages, PackageFolders folders, int size)
+    /// <summary>Pictures the caller has are named again, but neither read nor sent. With `detail`, also the normal map and the packed occlusion, roughness and metal map. With `files`, everything each material was read from.</summary>
+    public static JObject Read(string[] packages, PackageFolders folders, int size, bool detail = false, bool files = false, HashSet<string>? held = null)
     {
         var graphs = new ConcurrentDictionary<string, Lazy<Graph?>>();
         var images = new ConcurrentDictionary<string, Lazy<(JObject? Image, bool Color)>>();
         var budget = MaxEncoded;
         (JObject? Image, bool Color) Load(string package) => images.GetOrAdd(package, key => new(() =>
         {
-            try { return folders.Locate(key) is { } file ? Texture(file, size) : (null, false); } catch (Exception) { return (null, false); }
+            if (held?.Contains(key) == true) return ([], true);
+            try { return folders.Locate(key) is { } file ? Texture(file, size, detail) : (null, false); } catch (Exception) { return (null, false); }
+        })).Value;
+        var marks = new ConcurrentDictionary<string, Lazy<string>>();
+        // Only the picture counts: saving a texture again changes its file, not what it shows.
+        string Mark(string package) => marks.GetOrAdd(package, key => new(() =>
+        {
+            try { return folders.Locate(key) is { } file && MeshReader.Payloads(file).FirstOrDefault() is { } picture ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(picture)) : ""; } catch (Exception) { return ""; }
         })).Value;
         var result = new JObject[packages.Length];
         Parallel.For(0, packages.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) }, index =>
@@ -82,9 +99,11 @@ static partial class MaterialReader
             try
             {
                 var textures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); var colors = new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
+                var numbers = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase); var switches = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); var chain = new List<string>();
                 var package = packages[index]; Graph? graph = null;
                 for (var depth = 0; depth < 12 && graph == null; depth++)
                 {
+                    chain.Add(package);
                     if (folders.Locate(package) is not { } file) { item["reason"] = "Not in this project"; break; }
                     var asset = MeshReader.Open(file, type => type.StartsWith("Material"));
                     var instance = asset.Exports.OfType<NormalExport>().FirstOrDefault(export => export.GetExportClassType().ToString().StartsWith("MaterialInstance") && export["Parent"] != null);
@@ -92,6 +111,9 @@ static partial class MaterialReader
                     // The nearest instance wins, so a value already seen is kept.
                     foreach (var (name, value) in Parameters(instance, "TextureParameterValues")) if (value is ObjectPropertyData texture && PackageFolders.Package(asset, texture.Value) is { } path) textures.TryAdd(name, path);
                     foreach (var (name, value) in Parameters(instance, "VectorParameterValues")) if (Color(value) is { } color) colors.TryAdd(name, color);
+                    foreach (var (name, value) in Parameters(instance, "ScalarParameterValues")) if (value is FloatPropertyData number) numbers.TryAdd(name, number.Value);
+                    if (instance["StaticParametersRuntime"] is StructPropertyData fixedValues && fixedValues["StaticSwitchParameters"] is ArrayPropertyData list)
+                        foreach (var entry in list.Value.OfType<StructPropertyData>()) if (ParameterName(entry) is { } name && entry["Value"] is BoolPropertyData on && entry["bOverride"] is not BoolPropertyData { Value: false }) switches.TryAdd(name, on.Value);
                     if (PackageFolders.Package(asset, (instance["Parent"] as ObjectPropertyData)?.Value) is not { } parent) break;
                     package = parent;
                 }
@@ -109,23 +131,77 @@ static partial class MaterialReader
                 if (item["texture"] == null && found.Where(entry => entry.Color != null || entry.Texture == null && colors.ContainsKey(entry.Name)).OrderBy(entry => entry.Distance).FirstOrDefault() is { } flat)
                     item["color"] = new JArray(colors.GetValueOrDefault(flat.Name) ?? flat.Color!);
                 if (item["texture"] == null && item["color"] == null) item["reason"] ??= "No base color texture found";
+                Settings(item, numbers, colors, switches);
+                if (detail)
+                {
+                    // A baked normal map belongs to the mesh; others repeat with the base color.
+                    if (textures.Where(entry => NormalNames().IsMatch(entry.Key + " " + Name(entry.Value)) && !LayerNames().IsMatch(entry.Key)).OrderByDescending(entry => entry.Key.Contains("baked", StringComparison.OrdinalIgnoreCase)).ThenBy(entry => entry.Key.Length)
+                        .Select(entry => (Path: entry.Value, Own: entry.Key.Contains("baked", StringComparison.OrdinalIgnoreCase)))
+                        .Concat((graph?.Normal ?? []).Where(entry => entry.Texture != null).OrderBy(entry => entry.Distance).Select(entry => (Path: textures.GetValueOrDefault(entry.Name) ?? entry.Texture!, Own: false)).Where(entry => NormalNames().IsMatch(Name(entry.Path))))
+                        .Take(3).FirstOrDefault(entry => Load(entry.Path).Image != null) is { Path: { } bumps } normal) { item["normal"] = bumps; if (normal.Own) item["normalOwn"] = true; }
+                    if (textures.Where(entry => PackedNames().IsMatch(entry.Key + " " + Name(entry.Value)) && !LayerNames().IsMatch(entry.Key)).OrderBy(entry => entry.Key.Length).Select(entry => entry.Value).Take(3).FirstOrDefault(path => Load(path).Image != null) is { } packed) item["packed"] = packed;
+                }
+                if (files)
+                {
+                    var pictures = textures.Values.Concat((graph?.BaseColor ?? []).Concat(graph?.Normal ?? []).Where(entry => entry.Name == "" || !textures.ContainsKey(entry.Name)).Select(entry => entry.Texture).OfType<string>()).Distinct().Order().ToArray();
+                    item["files"] = new JArray(chain.Concat(pictures).Select(folders.Origin).OfType<string>().Distinct());
+                    static string Join<T>(Dictionary<string, T> values, Func<T, string> text) => string.Join(";", values.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Key + "=" + text(entry.Value)));
+                    static string Number(float value) => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                    static string Numbers(float[]? value) => value == null ? "" : string.Join(",", value.Select(Number));
+                    item["digest"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", string.Join(",", chain), Join(textures, value => value), Join(colors, Numbers), Join(numbers, Number), Join(switches, value => value.ToString()),
+                        string.Join(";", (graph?.BaseColor ?? []).Concat(graph?.Normal ?? []).Select(entry => entry.Name + "=" + entry.Texture + Numbers(entry.Color))), string.Join(";", pictures.Where(folders.Replaced).Select(path => path + "=" + Mark(path)))))));
+                }
             }
             catch (Exception) { item["reason"] = "Could not be read"; }
         });
         var sent = new JObject();
         foreach (var item in result)
         {
-            if (item.Value<string>("texture") is not { } path || sent[path] != null) continue;
-            var image = images[path].Value.Image!; var length = image.Value<string>("data")!.Length;
-            if (length > budget) { item.Remove("texture"); item["reason"] = "Texture is too large to preview"; continue; }
-            budget -= length; sent[path] = image;
+            foreach (var use in new[] { "texture", "normal", "packed" })
+            {
+                if (item.Value<string>(use) is not { } path || sent[path] != null || held?.Contains(path) == true) continue;
+                var image = images[path].Value.Image!; var length = image.Value<string>("data")!.Length;
+                if (length > budget) { item.Remove(use); if (use == "texture") item["reason"] = "Texture is too large to preview"; continue; }
+                budget -= length; sent[path] = image;
+            }
         }
         return new JObject { ["schemaVersion"] = 1, ["materials"] = new JArray(result), ["textures"] = sent };
     }
 
+    static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
+
+    /// <summary>
+    /// Settings that change how the base color looks, recognized by the names artists commonly give them:
+    /// a tint, brightness and saturation, repeats per texture, or a size in the world for textures projected onto it.
+    /// </summary>
+    static void Settings(JObject item, Dictionary<string, float> numbers, Dictionary<string, float[]> colors, Dictionary<string, bool> switches)
+    {
+        float? Number(Regex name) => numbers.Where(entry => name.IsMatch(entry.Key) && float.IsFinite(entry.Value)).OrderBy(entry => entry.Key.Length).Select(entry => (float?)entry.Value).FirstOrDefault();
+        float light = Math.Clamp(Number(BrightnessNames()) ?? 1, 0, 8);
+        var tint = colors.Where(entry => TintNames().IsMatch(entry.Key)).OrderBy(entry => entry.Key.Length).Select(entry => entry.Value).FirstOrDefault() ?? [1, 1, 1];
+        if (item["texture"] != null && (light != 1 || tint.Any(value => value != 1))) item["tint"] = new JArray(tint.Select(value => Math.Clamp(value * light, 0, 8)));
+        if (Number(SaturationNames()) is { } saturation && saturation != 1) item["saturation"] = Math.Clamp(saturation, 0, 4);
+        if (switches.Any(entry => entry.Value && WorldNames().IsMatch(entry.Key) && !LayerNames().IsMatch(entry.Key))) item["world"] = Number(SizeNames()) is { } size && size >= 1 ? size : 256;
+        else if (Number(TileNames()) is { } tile && tile > 0 && tile != 1) item["tile"] = Math.Min(tile, 256);
+        if (Number(RoughMinNames()) != null || Number(RoughMaxNames()) != null) item["rough"] = new JArray(Math.Clamp(Number(RoughMinNames()) ?? 0, 0, 1), Math.Clamp(Number(RoughMaxNames()) ?? 1, 0, 1));
+        if (Number(BumpNames()) is { } bumps && bumps != 1) item["bumps"] = Math.Clamp(bumps, 0, 3);
+    }
+    [GeneratedRegex(@"^(base |albedo |diffuse |colou?r )*brightness$", RegexOptions.IgnoreCase)] private static partial Regex BrightnessNames();
+    [GeneratedRegex(@"^(base |albedo |diffuse |colou?r )*saturation$", RegexOptions.IgnoreCase)] private static partial Regex SaturationNames();
+    [GeneratedRegex(@"^(base |albedo |diffuse |colou?r )*tint$", RegexOptions.IgnoreCase)] private static partial Regex TintNames();
+    [GeneratedRegex(@"world ?(space|align)|tri-?plan", RegexOptions.IgnoreCase)] private static partial Regex WorldNames();
+    [GeneratedRegex(@"^(base |world |texture )*(scale|size)$", RegexOptions.IgnoreCase)] private static partial Regex SizeNames();
+    [GeneratedRegex(@"^(base |uv |texture )*(tile|tiling|uv ?scale)$", RegexOptions.IgnoreCase)] private static partial Regex TileNames();
+    [GeneratedRegex(@"^(orm )?(min roughness|roughness min)$", RegexOptions.IgnoreCase)] private static partial Regex RoughMinNames();
+    [GeneratedRegex(@"^(orm )?(max roughness|roughness max)$", RegexOptions.IgnoreCase)] private static partial Regex RoughMaxNames();
+    [GeneratedRegex(@"^(base |baked )?normal (intensity|strength)$", RegexOptions.IgnoreCase)] private static partial Regex BumpNames();
+    [GeneratedRegex(@"normal|(_|\b)(n|nrm)\b", RegexOptions.IgnoreCase)] private static partial Regex NormalNames();
+    [GeneratedRegex(@"(_|\b)a?orm\b|(_|\b)arm\b|occlusion ?roughness ?metal", RegexOptions.IgnoreCase)] private static partial Regex PackedNames();
+    [GeneratedRegex(@"overlay|detail|dirt|edge|moss|snow|blend", RegexOptions.IgnoreCase)] private static partial Regex LayerNames();
+
     static int Rank(string name, string path)
     {
-        var text = name + " " + path[(path.LastIndexOf('/') + 1)..];
+        var text = name + " " + Name(path);
         return (ColorNames().IsMatch(text) ? 2 : 0) - (DataNames().IsMatch(text) ? 5 : 0) - (PlaceholderNames().IsMatch(text) ? 3 : 0);
     }
     [GeneratedRegex(@"albedo|base ?_?colou?r|diffuse|(_|\b)(bc|d|alb|col|basecolor)\b", RegexOptions.IgnoreCase)] private static partial Regex ColorNames();
@@ -138,15 +214,17 @@ static partial class MaterialReader
         if (export[list] is not ArrayPropertyData values) yield break;
         foreach (var entry in values.Value.OfType<StructPropertyData>())
         {
-            var name = (entry["ParameterInfo"] as StructPropertyData)?["Name"] as NamePropertyData ?? entry["ParameterName"] as NamePropertyData;
-            if (name?.Value != null && entry["ParameterValue"] is { } value) yield return (name.Value.ToString(), value);
+            if (ParameterName(entry) is { } name && entry["ParameterValue"] is { } value) yield return (name, value);
         }
     }
+    static string? ParameterName(StructPropertyData entry) => ((entry["ParameterInfo"] as StructPropertyData)?["Name"] as NamePropertyData ?? entry["ParameterName"] as NamePropertyData)?.Value?.ToString();
 
     static float[]? Color(PropertyData? property) => property is StructPropertyData { Value: [LinearColorPropertyData color, ..] } ? [color.Value.R, color.Value.G, color.Value.B] : null;
 
-    /// <summary>Everything that can reach the Base Color input, nearest first.</summary>
-    static Graph Follow(UAsset asset)
+    static Graph Follow(UAsset asset) => new(Follow(asset, "BaseColor", "MaterialAttributes", "EmissiveColor"), Follow(asset, "Normal"));
+
+    /// <summary>Everything that can reach the first connected input, nearest first.</summary>
+    static List<Candidate> Follow(UAsset asset, params string[] inputs)
     {
         var start = asset.Exports.OfType<NormalExport>().Where(export => export.GetExportClassType().ToString() is "Material" or "MaterialEditorOnlyData").ToArray();
         var queue = new Queue<(int Index, int Distance)>(); var seen = new HashSet<int>(); var found = new List<Candidate>();
@@ -161,7 +239,7 @@ static partial class MaterialReader
                 case { } other when other.GetType().GetField("Expression", BindingFlags.Public | BindingFlags.Instance)?.GetValue(other) is FPackageIndex link && link.IsExport(): if (seen.Add(link.Index)) queue.Enqueue((link.Index, distance)); break;
             }
         }
-        foreach (var name in new[] { "BaseColor", "MaterialAttributes", "EmissiveColor" })
+        foreach (var name in inputs)
         {
             foreach (var export in start) Inputs(export[name], 0);
             while (queue.TryDequeue(out var entry) && seen.Count < 2000)
@@ -178,17 +256,17 @@ static partial class MaterialReader
             }
             if (found.Count > 0) break;
         }
-        return new(found);
+        return found;
     }
 
     /// <summary>First mip of the source image, reduced to a preview. Compressed originals pass through unchanged.</summary>
-    static (JObject? Image, bool Color) Texture(string file, int size)
+    static (JObject? Image, bool Color) Texture(string file, int size, bool data)
     {
         var asset = MeshReader.Open(file, type => type == "Texture2D");
         var export = asset.Exports.OfType<NormalExport>().FirstOrDefault(entry => entry.GetExportClassType().ToString() == "Texture2D");
         if (export?["Source"] is not StructPropertyData source) return (null, false);
         var color = export["SRGB"] is not BoolPropertyData { Value: false };
-        if (!color) return (null, false);
+        if (!color && !data) return (null, false);
         int width = (source["SizeX"] as IntPropertyData)?.Value ?? 0, height = (source["SizeY"] as IntPropertyData)?.Value ?? 0;
         var format = Enumeration(source["Format"]); var compression = Enumeration(source["CompressionFormat"]);
         if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return (null, color);

@@ -80,7 +80,7 @@ test('merge continue and abort wait for an in-flight status read', async () => {
 // Every handler that rewrites the index, working tree or refs. Each must wait
 // for an in-flight status read and keep reads out while it runs.
 const MUTATIONS = [
-  ['GIT_CHERRY_PICK', 'abc'], ['GIT_CHERRY_PICK_CONTINUE'], ['GIT_CHERRY_PICK_ABORT'],
+  ['GIT_CHERRY_PICK', 'abc'], ['GIT_PAUSED_CONTINUE'], ['GIT_PAUSED_ABORT'],
   ['GIT_REVERT', 'abc', false], ['GIT_REBASE_ABORT'], ['GIT_RESTORE_FILE', 'Map.umap', 'abc'],
   ['GIT_STASH_SAVE', 'wip'], ['GIT_STASH_POP', 'stash@{0}'],
   ['GIT_STASH_APPLY', 'stash@{0}'], ['GIT_STASH_DROP', 'stash@{0}'], ['GIT_COMMIT_AMEND', 'msg'],

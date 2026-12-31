@@ -1036,6 +1036,12 @@ function PRsCard({ ghSlug }: { ghSlug: string | null }) {
                   fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#c8d0e8',
                   flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                 }}>{pr.title}</span>
+                {pr.fromFork && (
+                  <span title="From another repository. It cannot be merged in the app." style={{
+                    fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700, color: 'var(--lg-warning)',
+                    border: '1px solid currentColor', borderRadius: 3, padding: '1px 5px', letterSpacing: '0.05em', flexShrink: 0,
+                  }}>FORK</span>
+                )}
                 {pr.draft && (
                   <span style={{
                     fontFamily: 'var(--lg-font-ui)', fontSize: 9, fontWeight: 700,

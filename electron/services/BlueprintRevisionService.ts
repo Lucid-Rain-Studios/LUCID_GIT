@@ -4,16 +4,16 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { BlueprintReaderWorker } from './BlueprintReaderWorker'
 import { assetDiffService } from './AssetDiffService'
-import { fastGeometryService, type LevelActorChange } from './FastGeometryService'
+import { fastGeometryService, type LevelActorChange, type ReadMaterial } from './FastGeometryService'
 import { nativeMeshService } from './NativeMeshService'
 import { nativeSceneService } from './NativeSceneService'
 import { captureSceneSnapshot } from './SceneSnapshot'
 import { externalActorPrefix } from '../util/external-actors'
 import { execSafe, withGitTimeout } from '../util/dugite-exec'
 import { owningMapCandidate } from '../util/external-actors'
-import { confirmsMapOwnership, discoverExternalActors, emptyExternalReview, estimatedCaptureBytes, mutableActorStamp } from './ExternalActorReview'
+import { changedPackages, confirmsMapOwnership, discoverExternalActors, emptyExternalReview, estimatedCaptureBytes, mutableActorStamp } from './ExternalActorReview'
 import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
-import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide, LevelOverview, LevelRequest } from '../blueprintTypes'
+import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide, LevelMaterials, LevelMaterialsRequest, LevelOverview, LevelRequest, SurfaceMaterial } from '../blueprintTypes'
 
 /** Names this work in "repository is busy" messages and logs. */
 const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>): Promise<T> =>
@@ -23,6 +23,8 @@ const EXTRACTOR_VERSION = '17-widget-event-graphs-arrays-v1-uassetapi-3228c1e8-u
 const READER_VERSION = 18
 const MAX_BYTES = 256 * 1024 * 1024
 const MAX_CACHE_BYTES = 256 * 1024 * 1024
+/** Earlier and later versions of edited materials and textures, for one batch of a level. */
+const MAX_MATERIAL_BYTES = 384 * 1024 * 1024
 const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex')
 
 function validatePath(file: string) {
@@ -41,6 +43,7 @@ export class BlueprintRevisionService {
   private waiting: Array<{ wake(): void; reject(error: Error): void }> = []
   private readers = [new BlueprintReaderWorker(), new BlueprintReaderWorker()]
   private stopping = false
+  private changed = new Map<string, { at: number; files: Promise<Set<string>> }>()
   private pruneAt = 0
   private readonly helperDirectory: string
   private readonly cacheDirectory: string
@@ -197,6 +200,104 @@ export class BlueprintRevisionService {
         return fastGeometryService.level(repo, files[after.copy ? 1 : 0], { before: before.copy, after: after.copy }, changed, signal, req.surfaces)
       }, 120_000, 'Level overview read')
     } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
+  }
+
+  /**
+   * Looks of the materials in a level. Those edited between the compared revisions, or that use an edited
+   * parent or texture, are read once per revision and carry their earlier look in `before`.
+   */
+  async levelMaterials(repoPath: string, req: LevelMaterialsRequest, signal?: AbortSignal): Promise<LevelMaterials> {
+    if (this.stopping) throw new Error('Blueprint reader is shutting down.')
+    if (!req || typeof repoPath !== 'string' || req.detail !== undefined && typeof req.detail !== 'boolean') throw new Error('Invalid material request.')
+    const refs = [req.leftRef, req.rightRef];
+    [req.filePath, req.oldPath ?? req.filePath].forEach(validatePath); refs.forEach(validateRef)
+    if (req.held !== undefined && (!Array.isArray(req.held) || req.held.some(name => typeof name !== 'string'))) throw new Error('Invalid material request.')
+    // The reader takes one line of limited length; a texture left off the list is only sent twice.
+    let room = 40_000
+    const held = req.held?.filter(name => (room -= name.length + 3) > 0)
+    const repo = await fs.realpath(repoPath), size = req.detail ? 512 : 256
+    const strip = ({ files: _files, digest: _digest, ...item }: ReadMaterial): SurfaceMaterial => item
+    const relative = (file: string) => path.relative(repo, file).replace(/\\/g, '/').toLowerCase()
+    const now = await fastGeometryService.materials(repo, req.filePath, req.packages, size, { detail: req.detail, files: true, held })
+    // The shapes and pictures on disk stay useful when Git cannot say what changed.
+    const changed = refs.includes('ABSENT') || refs[0] === refs[1] ? new Set<string>() : await this.changedPackages(repo, refs).catch(() => new Set<string>())
+    const edited = now.materials.filter(item => item.files?.some(file => changed.has(relative(file)))).map(item => item.package)
+    const result: LevelMaterials = { schemaVersion: 1, materials: now.materials.map(strip), textures: now.textures, unread: 0 }
+    if (!edited.length) return result
+    await fs.mkdir(this.cacheDirectory, { recursive: true })
+    const directory = await fs.mkdtemp(path.join(this.cacheDirectory, 'materials-read-'))
+    try {
+      return await withGitTimeout(async () => {
+        const known = new Set<string>(), unread = new Set<string>()
+        const sides = refs.map(ref => ({ ref, replacements: {} as Record<string, string | null>, read: now }))
+        let files = now.materials.flatMap(item => item.files ?? []), remaining = MAX_MATERIAL_BYTES
+        // An edited material can use textures that its version on disk does not, so look again until nothing new turns up.
+        for (let round = 0; round < 4; round++) {
+          const wanted = [...new Set(files)].filter(file => changed.has(relative(file)) && !known.has(file))
+          if (!wanted.length) break
+          const jobs = wanted.flatMap(file => sides.map((side, index) => ({ file, side, copy: path.join(directory, `${known.size + wanted.indexOf(file)}-${index}`) })))
+          for (const file of wanted) known.add(file)
+          const work = async () => {
+            for (let job = jobs.shift(); job; job = jobs.shift()) {
+              const { file, side, copy } = job
+              // Listed as its own replacement, so both sides compare the same pictures.
+              if (side.ref === 'WORKING') { side.replacements[file] = await fs.stat(file).then(() => file, () => null); continue }
+              if (signal?.aborted) throw new Error('Material read cancelled.')
+              const found = remaining > 0 ? await this.bytes(repo, path.relative(repo, file).replace(/\\/g, '/'), side.ref, copy, Math.min(MAX_BYTES, remaining)).catch(() => undefined) : undefined
+              if (found === undefined) unread.add(file)
+              else { side.replacements[file] = found && found.copy; remaining -= found?.size ?? 0 }
+            }
+          }
+          await Promise.all([work(), work(), work(), work()])
+          if (signal?.aborted) throw new Error('Material read cancelled.')
+          for (const side of sides) side.read = await fastGeometryService.materials(repo, req.filePath, edited, size, { detail: req.detail, files: true, replacements: side.replacements })
+          files = sides.flatMap(side => side.read.materials.flatMap(item => item.files ?? []))
+        }
+        result.unread = unread.size
+        const [was, is] = sides.map(side => side.read)
+        // Both versions can use the same texture name for different pictures.
+        const own = (read: typeof now, item: ReadMaterial, version: string): SurfaceMaterial => {
+          const copy = strip(item)
+          for (const use of ['texture', 'normal', 'packed'] as const) { const name = copy[use]; if (name && read.textures[name]) { copy[use] = name + version; result.textures[name + version] = read.textures[name] } }
+          return copy
+        }
+        for (const name of edited) {
+          const index = result.materials.findIndex(item => item.package === name), before = was.materials.find(item => item.package === name), after = is.materials.find(item => item.package === name)
+          // A version that could not be read must not look like an edit.
+          if (index < 0 || !before || !after || [...before.files ?? [], ...after.files ?? []].some(file => unread.has(file))) continue
+          result.materials[index] = { ...own(is, after, '@after'), ...(before.digest !== after.digest ? { before: own(was, before, '@before') } : {}) }
+        }
+        return result
+      }, 100_000, 'Level material read')
+    } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
+  }
+
+  /** One file as a commit or the index holds it, without reading what is in it. Null when that revision has no such file. */
+  private async bytes(repo: string, file: string, ref: string, directory: string, limit: number): Promise<{ copy: string; size: number } | null> {
+    return withRepoSlot(repo, 'read', async () => {
+      const blob = await execSafe(['rev-parse', '--verify', '--quiet', (ref === 'INDEX' ? '' : ref) + ':' + file], repo)
+      if (blob.exitCode !== 0) return null
+      const source = 'BLOB:' + blob.stdout.trim()
+      if (await estimatedCaptureBytes(repo, file, source) > limit) throw new Error('This file exceeds the remaining capture budget.')
+      await fs.mkdir(directory, { recursive: true })
+      const saved = await assetDiffService.extractBlob(repo, file, source, directory, 'left')
+      if (!saved.blobPath) throw new Error(saved.reason ?? 'Revision content is unavailable.')
+      const bytes = await fs.readFile(saved.blobPath)
+      if (!bytes.subarray(0, 42).toString().startsWith('version https://git-lfs.github.com/spec/v1')) return { copy: saved.blobPath, size: bytes.length }
+      const content = await assetDiffService.resolveLfsPointer(repo, file, bytes)
+      await fs.writeFile(saved.blobPath, content)
+      return { copy: saved.blobPath, size: content.length }
+    })
+  }
+
+  /** Lowercase repository paths of packages that differ. Shared by the batches of one view, and by views opened soon after. */
+  private changedPackages(repo: string, refs: string[]) {
+    const key = JSON.stringify([repo, ...refs]), saved = this.changed.get(key)
+    if (saved && Date.now() - saved.at < 20_000) return saved.files
+    const files = withRepoSlot(repo, 'read', () => changedPackages(repo, refs[0], refs[1])).then(names => new Set(names.map(name => name.toLowerCase())))
+    this.changed.set(key, { at: Date.now(), files }); files.catch(() => this.changed.delete(key))
+    while (this.changed.size > 4) this.changed.delete(this.changed.keys().next().value!)
+    return files
   }
 
   /**

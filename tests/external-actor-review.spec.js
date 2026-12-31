@@ -57,8 +57,9 @@ test('level overview reads both revisions of the map and of changed actors, and 
   const { repo, service } = setup(), { fastGeometryService: shapes } = require('../dist-electron/services/FastGeometryService')
   const added = prefix + 'D/EF/' + '3'.repeat(22) + '.uasset'
   write(repo, map, { ...world, note: 'newer' }); write(repo, actor, saved(2)); write(repo, added, saved(4))
-  const kept = [shapes.library, shapes.mounts, shapes.reader], read = file => JSON.parse(fs.readFileSync(file, 'utf8')), calls = []
-  shapes.library = async () => ({ library: 'x', engine: 'x' }); shapes.mounts = async () => ({})
+  const kept = [shapes.library, shapes.mounts, shapes.reader, shapes.stopping], read = file => JSON.parse(fs.readFileSync(file, 'utf8')), calls = []
+  // Another spec in this worker may have stopped the shared reader.
+  shapes.stopping = false; shapes.library = async () => ({ library: 'x', engine: 'x' }); shapes.mounts = async () => ({})
   shapes.reader = { stop() {}, read: async (_, file, __, options) => {
     calls.push({ after: read(file), before: options.before && read(options.before), files: fs.readFileSync(options.list, 'utf8').split('\n').map(line => { const own = /^([12])\t(.*)$/.exec(line); return own ? own[1] + ':' + read(own[2]).assetReview.objects[0].properties.Value : path.basename(line) }).sort() })
     return '{}'
@@ -76,7 +77,7 @@ test('level overview reads both revisions of the map and of changed actors, and 
     let stopped = 0, fail; const started = new Promise(resolve => { shapes.reader = { stop() { stopped++; fail(new Error('stopped')) }, read: () => new Promise((_, reject) => { fail = reject; resolve() }) } })
     const controller = new AbortController(), running = service.level(repo, request, controller.signal), outcome = expect(running).rejects.toThrow('stopped')
     await started; controller.abort(); await outcome; expect(stopped).toBe(1)
-  } finally { [shapes.library, shapes.mounts, shapes.reader] = kept }
+  } finally { [shapes.library, shapes.mounts, shapes.reader, shapes.stopping] = kept }
 })
 
 test('untracked additions, deletions and companion-only changes are discovered without decoding unchanged packages', async () => {

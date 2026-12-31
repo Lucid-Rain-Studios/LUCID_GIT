@@ -22,8 +22,8 @@ import { StatusBar } from './StatusBar'
 import { CloneDialog } from '@/components/repo/CloneDialog'
 import { DeviceFlowLogin } from '@/components/auth/DeviceFlowLogin'
 import { BranchPanel } from '@/components/branches/BranchPanel'
-import { useConflictStore } from '@/stores/conflictStore'
-import { CherryPickConflictDialog } from '@/components/merge/CherryPickConflictDialog'
+import { routePausedOperation, useConflictStore } from '@/stores/conflictStore'
+import { PausedOperationDialog } from '@/components/merge/PausedOperationDialog'
 import { PushBlockedByLocksDialog } from '@/components/locks/PushBlockedByLocksDialog'
 import { LfsPanel } from '@/components/lfs/LfsPanel'
 import { CleanupPanel } from '@/components/cleanup/CleanupPanel'
@@ -158,6 +158,8 @@ export function AppShell() {
   const [showCloneDialog,  setShowCloneDialog]  = useState(false)
   const [showLoginDialog,  setShowLoginDialog]  = useState(false)
   const [leftTab, setLeftTab] = useState<TabId>('dashboard')
+  // Changes and history are both part of the Timeline page.
+  const goToTab = (tab: string) => setLeftTab(tab === 'changes' || tab === 'history' ? 'timeline' : tab as TabId)
   const [indexRecoveryRequest, setIndexRecoveryRequest] = useState(0)
   // Held in a store rather than local state: conflicts are raised from panels
   // nested well below this one — a stash apply conflicts as readily as a merge
@@ -165,8 +167,9 @@ export function AppShell() {
   const mergeTarget = useConflictStore(s => s.target)
   const setMergeTarget = useConflictStore(s => s.open)
   const closeMergeTarget = useConflictStore(s => s.close)
-  const [cherryPickRepo, setCherryPickRepo] = useState<string | null>(null)
-  const closeCherryPick = useCallback(() => setCherryPickRepo(null), [])
+  const pausedRepo = useConflictStore(s => s.pausedRepo)
+  const closePaused = useConflictStore(s => s.closePaused)
+  const failedOperation = useOperationStore(s => s.feedback?.kind === 'error' ? s.feedback : null)
   const [pushBlocked, setPushBlocked] = useState<{ repoPath: string; message: string } | null>(null)
   const [cmdOpen, setCmdOpen] = useState(false)
   const [authChecked, setAuthChecked] = useState(false)
@@ -186,8 +189,12 @@ export function AppShell() {
     if (!mergeTarget || !repoPath) return
     // Consume the request immediately; StrictMode must not open two windows.
     closeMergeTarget()
-    mergeWindowOpen.current = true
-    void ipc.openMergeWindow({ repoPath, targetBranch: mergeTarget, currentBranch: useRepoStore.getState().currentBranch })
+    // Unmerged files alone do not mean a merge: a revert or rebase leaves them too.
+    void routePausedOperation(repoPath).then(paused => {
+      if (paused) return
+      mergeWindowOpen.current = true
+      return ipc.openMergeWindow({ repoPath, targetBranch: mergeTarget, currentBranch: useRepoStore.getState().currentBranch })
+    })
       .catch(e => {
         mergeWindowOpen.current = false
         useRepoStore.getState().setError(`Could not open Merge: ${String(e)}`)
@@ -206,16 +213,11 @@ export function AppShell() {
   useAutoFetch(repoPath)
   const updateStep = useOperationStore(s => s.updateStep)
 
-  // Auto-open the cherry-pick conflict dialog if a previous session left
-  // CHERRY_PICK_HEAD around (e.g. user closed the app mid-resolution).
+  // Offer to finish a cherry-pick, revert or rebase when a repository opens with
+  // one waiting, and whenever a command fails and leaves one behind.
   useEffect(() => {
-    if (!repoPath || cherryPickRepo) return
-    let cancelled = false
-    ipc.cherryPickInProgress(repoPath, false).then(state => {
-      if (!cancelled && state) setCherryPickRepo(current => current ?? repoPath)
-    }).catch(() => {})
-    return () => { cancelled = true }
-  }, [repoPath, cherryPickRepo])
+    if (repoPath) void routePausedOperation(repoPath)
+  }, [repoPath, failedOperation])
   const { loadAccounts, accounts, currentAccountId } = useAuthStore()
   const canViewTeam = useAuthStore(s => !!repoPath && s.isAdmin(repoPath))
   useEffect(() => {
@@ -541,7 +543,7 @@ export function AppShell() {
         {repoPath && (
           <Sidebar
             active={leftTab}
-            onChange={tab => setLeftTab(tab as TabId)}
+            onChange={goToTab}
             collapsed={sidebarCollapsed}
             onToggle={() => setSidebarCollapsed(c => !c)}
             width={sidebarWidth}
@@ -664,12 +666,12 @@ export function AppShell() {
           ) : leftTab === 'dashboard' ? (
             /* ── Member dashboard ── */
             <PanelErrorBoundary tabId={leftTab} onGoHome={() => setLeftTab('dashboard')}>
-              <DashboardPanel repoPath={repoPath} onNavigate={tab => setLeftTab(tab as TabId)} />
+              <DashboardPanel repoPath={repoPath} onNavigate={goToTab} />
             </PanelErrorBoundary>
           ) : leftTab === 'overview' ? (
             /* ── Admin overview ── */
             <PanelErrorBoundary tabId={leftTab} onGoHome={() => setLeftTab('dashboard')}>
-              <OverviewPanel repoPath={repoPath} onNavigate={tab => setLeftTab(tab as TabId)} onRefresh={handleRefresh} />
+              <OverviewPanel repoPath={repoPath} onNavigate={goToTab} onRefresh={handleRefresh} />
             </PanelErrorBoundary>
           ) : leftTab === 'changelog' ? (
             /* ── Admin changelog ── */
@@ -684,12 +686,12 @@ export function AppShell() {
           ) : leftTab === 'tools' ? (
             /* ── Tools — full width ── */
             <PanelErrorBoundary tabId={leftTab} onGoHome={() => setLeftTab('dashboard')}>
-              <ToolsPanel repoPath={repoPath} onRefresh={handleRefresh} onCherryPickConflict={() => setCherryPickRepo(current => current ?? repoPath)} indexRecoveryRequest={indexRecoveryRequest} />
+              <ToolsPanel repoPath={repoPath} onRefresh={handleRefresh} indexRecoveryRequest={indexRecoveryRequest} />
             </PanelErrorBoundary>
           ) : leftTab === 'content' ? (
             /* ── Content Browser — full width ── */
             <PanelErrorBoundary tabId={leftTab} onGoHome={() => setLeftTab('dashboard')}>
-              <ContentBrowserPanel repoPath={repoPath} onNavigate={tab => setLeftTab(tab as TabId)} />
+              <ContentBrowserPanel repoPath={repoPath} onNavigate={goToTab} />
             </PanelErrorBoundary>
           ) : leftTab === 'map' ? (
             /* ── File Map — full width ── */
@@ -781,12 +783,12 @@ export function AppShell() {
 
       {showCloneDialog && <CloneDialog onClose={() => setShowCloneDialog(false)} />}
       {showLoginDialog && <DeviceFlowLogin onClose={() => setShowLoginDialog(false)} />}
-      {cherryPickRepo && (
-        <CherryPickConflictDialog
-          repoPath={cherryPickRepo}
-          onClose={closeCherryPick}
-          onResolved={() => reportRepoTask(cherryPickRepo, 'Cherry-pick completed.')}
-          onAborted={() => reportRepoTask(cherryPickRepo, 'Cherry-pick aborted.')}
+      {pausedRepo && (
+        <PausedOperationDialog
+          repoPath={pausedRepo}
+          onClose={closePaused}
+          onResolved={operation => reportRepoTask(pausedRepo, `${operation} completed.`)}
+          onAborted={operation => reportRepoTask(pausedRepo, `${operation} aborted.`)}
         />
       )}
       {pushBlocked && (
@@ -804,12 +806,13 @@ export function AppShell() {
       <GlobalDialogs />
       <ErrorPanel
         onReauth={() => setShowLoginDialog(true)}
-        onNavigateTab={(tab) => { if (tab.startsWith('settings:')) { setSettingsSection(tab.slice(9)); setLeftTab('settings') } else setLeftTab(tab as TabId) }}
+        onNavigateTab={(tab) => { if (tab.startsWith('settings:')) { setSettingsSection(tab.slice(9)); setLeftTab('settings') } else goToTab(tab) }}
         onOpenMergeResolver={async () => {
           if (!repoPath) return
           // Find whatever branch the in-progress merge is against and open
           // the MergePreviewDialog on it. Falling back to the current branch
           // would render the wrong "ours/theirs" labels.
+          if (await routePausedOperation(repoPath)) return
           const inProgress = await ipc.mergeInProgress(repoPath).catch(() => null)
           if (inProgress) setMergeTarget(inProgress.mergedBranch)
           else closeMergeTarget()
@@ -818,7 +821,7 @@ export function AppShell() {
       <CommandPalette
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}
-        onNavigateTab={(tab) => { if (tab.startsWith('settings:')) { setSettingsSection(tab.slice(9)); setLeftTab('settings') } else setLeftTab(tab as TabId) }}
+        onNavigateTab={(tab) => { if (tab.startsWith('settings:')) { setSettingsSection(tab.slice(9)); setLeftTab('settings') } else goToTab(tab) }}
         onOpenRepo={handleOpenRepo}
         onClone={handleCloneRepo}
         onAddAccount={() => setShowLoginDialog(true)}

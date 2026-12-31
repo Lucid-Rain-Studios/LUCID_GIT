@@ -15,6 +15,18 @@ export function confirmsMapOwnership(side: BlueprintSide, map: string): boolean 
     object.outer.startsWith(packagePath + '.') && /^\.[^.]+\.PersistentLevel(?:\.|$)/.test(object.outer.slice(packagePath.length)) && !!object.id && object.properties.ActorGuid !== undefined)
 }
 
+/** Arguments that make `git diff` compare two revisions, the index and the working folder included. */
+const compared = (leftRef: string, rightRef: string) => leftRef === 'WORKING' || rightRef === 'WORKING'
+  ? (leftRef === 'INDEX' || rightRef === 'INDEX' ? [] : [leftRef === 'WORKING' ? rightRef : leftRef])
+  : leftRef === 'INDEX' || rightRef === 'INDEX' ? ['--cached', leftRef === 'INDEX' ? rightRef : leftRef] : [leftRef, rightRef]
+
+/** Asset packages that differ between two revisions, without the many small files of actors placed in levels. */
+export async function changedPackages(repo: string, leftRef: string, rightRef: string): Promise<string[]> {
+  const result = await execSafe(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', ...compared(leftRef, rightRef), '--', ':(glob)**/*.uasset', ':(exclude,glob)**/__ExternalActors__/**', ':(exclude,glob)**/__ExternalObjects__/**'], repo, { GIT_OPTIONAL_LOCKS: '0' })
+  if (result.exitCode !== 0) throw new Error('The list of changed assets is unavailable.')
+  return result.stdout.split('\0').filter(Boolean)
+}
+
 /** On-demand changed-package manifest; Git enumerates paths, never reader bytes.
  * No filesystem walk or full-world decode. Call inside the repository read gate. */
 export async function discoverExternalActors(repo: string, leftMap: string, rightMap: string, leftRef: string, rightRef: string, signal?: AbortSignal) {
@@ -38,10 +50,7 @@ export async function discoverExternalActors(repo: string, leftMap: string, righ
   } else if (leftRef === rightRef) paths = []
   else {
     const base = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z']
-    const revisions = leftRef === 'WORKING' || rightRef === 'WORKING'
-      ? (leftRef === 'INDEX' || rightRef === 'INDEX' ? [] : [leftRef === 'WORKING' ? rightRef : leftRef])
-      : leftRef === 'INDEX' || rightRef === 'INDEX' ? ['--cached', leftRef === 'INDEX' ? rightRef : leftRef] : [leftRef, rightRef]
-    paths = await run([...base, ...revisions, '--', ...specs])
+    paths = await run([...base, ...compared(leftRef, rightRef), '--', ...specs])
   }
   if (leftRef === 'WORKING' || rightRef === 'WORKING') paths.push(...await run(['ls-files', '-z', '--others', '--exclude-standard', '--', ...specs]))
   // A companion-only change must invalidate its owning package too.

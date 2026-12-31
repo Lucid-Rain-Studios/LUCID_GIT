@@ -19,7 +19,7 @@ import { logService } from './LogService'
 import { fastRefreshService } from './FastRefreshService'
 import { logFailureContext } from '../util/diagnostics'
 import { parseGitLog, GIT_LOG_FORMAT } from '../util/git-log-parse'
-import { FileStatus, BranchInfo, CommitEntry, ChangelogEntry, ChangelogQuery, DiffContent, StashEntry, ContributorInfo, ConflictPreviewFile, SyncStatus, LFSStatus, LfsLockCacheFile, LfsLocksMaintenanceResult, SizeBreakdown, CleanupResult, BranchActivity, BranchDiffSummary, BranchDiffFile, PotentialMergeConflictReport, RepoSearchResult, BranchHealth, BranchHealthReport } from '../types'
+import { FileStatus, BranchInfo, CommitEntry, ChangelogEntry, ChangelogQuery, DiffContent, StashEntry, ContributorInfo, ConflictPreviewFile, PausedOperation, SyncStatus, LFSStatus, LfsLockCacheFile, LfsLocksMaintenanceResult, SizeBreakdown, CleanupResult, BranchActivity, BranchDiffSummary, BranchDiffFile, PotentialMergeConflictReport, RepoSearchResult, BranchHealth, BranchHealthReport } from '../types'
 
 // Brief fallback delay for a genuinely concurrent repack. Persistent missing
 // indexes are repaired directly before this delay is considered.
@@ -255,6 +255,13 @@ function parseMergeTree(stdout: string): MergeTreeReport | null {
  * draws. A path often carries several; the most specific wins, since "this
  * file was deleted on one side" is more useful to show than "contents differ".
  */
+/** Commits come from the interface or are typed by hand; never let one become an option. */
+function commitArgs(hashes: string | string[]): string[] {
+  const list = [hashes].flat()
+  if (!list.length || list.some(hash => !hash || hash.startsWith('-'))) throw new Error('Choose a valid commit.')
+  return list
+}
+
 function conflictKindFrom(labels: string[] | undefined, filePath: string): ConflictPreviewFile['conflictType'] {
   const all = (labels ?? []).join(' ').toLowerCase()
   if (all.includes('delete')) return 'delete-modify'      // modify/delete, rename/delete
@@ -674,8 +681,8 @@ class GitService {
   /**
    * The operation git has left half-finished, if any.
    *
-   * Read from marker files rather than inferred from status, so it costs four
-   * `access` calls instead of a walk of the working tree. It has to be cheap
+   * Read from marker files rather than inferred from status, so it costs a
+   * few file checks instead of a walk of the working tree. It has to be cheap
    * because it runs before anything else a discard does.
    */
   private async inProgressOperation(
@@ -690,7 +697,9 @@ class GitService {
     if (await exists('rebase-merge') || await exists('rebase-apply')) return 'rebase'
     if (await exists('CHERRY_PICK_HEAD')) return 'cherry-pick'
     if (await exists('REVERT_HEAD')) return 'revert'
-    return null
+    // Committing by hand clears the marker but leaves the rest of a series waiting.
+    const todo = await fs.promises.readFile(path.join(gitDir, 'sequencer', 'todo'), 'utf8').catch(() => '')
+    return /^(pick|p) /.test(todo) ? 'cherry-pick' : todo.startsWith('revert ') ? 'revert' : null
   }
 
   /**
@@ -2313,16 +2322,16 @@ class GitService {
     await exec(['checkout', fromHash, '--', filePath], repoPath)
   }
 
-  /** Revert a commit (creates a new revert commit, or stages without committing). */
-  async revert(repoPath: string, hash: string, noCommit = false): Promise<void> {
-    const args = ['revert', hash]
+  /** Revert commits in the given order, as one series Git can continue or abort (creates a new revert commit, or stages without committing). */
+  async revert(repoPath: string, hashes: string | string[], noCommit = false): Promise<void> {
+    const args = ['revert', ...commitArgs(hashes)]
     if (noCommit) args.push('--no-commit')
     await exec(args, repoPath)
   }
 
-  /** Cherry-pick a commit onto HEAD. noCommit=true stages changes without creating a commit. */
-  async cherryPick(repoPath: string, hash: string, noCommit = false): Promise<void> {
-    const args = ['cherry-pick', hash]
+  /** Cherry-pick commits onto HEAD in the given order, as one series Git can continue or abort. noCommit=true stages changes without creating a commit. */
+  async cherryPick(repoPath: string, hashes: string | string[], noCommit = false): Promise<void> {
+    const args = ['cherry-pick', ...commitArgs(hashes)]
     if (noCommit) args.push('--no-commit')
     await exec(args, repoPath)
   }
@@ -2490,7 +2499,12 @@ class GitService {
     const inProgress = await this.inProgressOperation(repoPath)
     if (inProgress) {
       report('running', `Aborting ${inProgress}…`)
-      const abort = await execSafe([...auth, inProgress, '--abort'], repoPath)
+      // Aborting a series would also undo the commits it already made. Discarding
+      // only concerns uncommitted work, so forget the series and let the reset clean up.
+      const gitDir = await this.gitDirOf(repoPath)
+      const series = inProgress !== 'merge' && inProgress !== 'rebase' && !!gitDir
+        && await fs.promises.access(path.join(gitDir, 'sequencer')).then(() => true, () => false)
+      const abort = await execSafe([...auth, inProgress, series ? '--quit' : '--abort'], repoPath)
       // Not fatal on its own: the reset below reaches the same end state, and
       // reporting an abort failure would hide the more useful error from it.
       if (abort.exitCode !== 0) lastError = (abort.stderr || abort.stdout).trim()
@@ -3052,11 +3066,15 @@ ${lastError}` : '')
     // No unmerged stages: git auto-resolved this file (often a binary with a
     // `merge=ours` driver). Override by checking out the requested side from
     // the explicit ref. HEAD already holds our pre-merge version; MERGE_HEAD
-    // (or CHERRY_PICK_HEAD) holds theirs. This lets the user reverse git's
-    // auto-pick, and lets a cherry-pick be retried after a partial failure.
+    // (or the commit being picked, reverted or rebased) holds theirs. This lets
+    // the user reverse git's auto-pick, and lets a resolution be retried after
+    // a partial failure.
     if (!stageRes.stdout.trim()) {
-      const incomingRef = await this.hasRef(repoPath, 'MERGE_HEAD') ? 'MERGE_HEAD'
-        : await this.hasRef(repoPath, 'CHERRY_PICK_HEAD') ? 'CHERRY_PICK_HEAD' : null
+      let incomingRef: string | null = await this.hasRef(repoPath, 'MERGE_HEAD') ? 'MERGE_HEAD' : null
+      if (!incomingRef) {
+        const paused = await this.pausedOperation(repoPath)
+        if (paused?.head) incomingRef = paused.kind === 'revert' ? paused.head + '^' : paused.head
+      }
       const ref = choice === 'ours' ? 'HEAD' : incomingRef
 
       // Without a merge or cherry-pick there is no ref to read "theirs"
@@ -3400,15 +3418,16 @@ ${lastError}` : '')
     return previews.map(p => ({ ...p, autoResolved: true }))
   }
 
-  /** Shared conflict-preview builder for merge and cherry-pick in-progress states. */
+  /** Shared conflict-preview builder for a merge and the other paused operations. */
   private async _buildConflictPreviews(
     repoPath: string,
     unresolvedFiles: string[],
     theirRef: string,
     theirLabel: string,
+    ourLabel?: string,
   ): Promise<ConflictPreviewFile[]> {
     const UE_EXTS = new Set(['.uasset', '.umap', '.udk', '.ubulk', '.uexp', '.ucas'])
-    const currentBranch = await this.currentBranch(repoPath)
+    const currentBranch = ourLabel ?? await this.currentBranch(repoPath)
     const status = await this.status(repoPath, 'conflict-preview')
     const statusByPath = new Map(status.map(f => [f.path, f]))
 
@@ -3448,74 +3467,78 @@ ${lastError}` : '')
   }
 
   /**
-   * Returns the in-progress cherry-pick state, or null if no cherry-pick is active.
-   * - cherryPickHead: the commit being applied
-   * - sourceMessage: the commit's subject line (for UI display)
-   * - unresolvedFiles: paths still unmerged in the index
+   * The cherry-pick, revert or rebase waiting for the user, or null. Merges have
+   * their own resolver, see mergeInProgress. Reads marker files, so a repository
+   * with nothing paused costs one rev-parse.
    */
-  async cherryPickInProgress(repoPath: string): Promise<{
-    cherryPickHead: string
-    sourceMessage: string
-    unresolvedFiles: string[]
-  } | null> {
-    const gitDirRes = await execSafe(['rev-parse', '--git-dir'], repoPath)
-    if (gitDirRes.exitCode !== 0) return null
-    const gitDir = path.resolve(repoPath, gitDirRes.stdout.trim())
-    const cherryHeadPath = path.join(gitDir, 'CHERRY_PICK_HEAD')
+  async pausedOperation(repoPath: string): Promise<PausedOperation | null> {
+    const kind = await this.inProgressOperation(repoPath)
+    const gitDir = kind && kind !== 'merge' ? await this.gitDirOf(repoPath) : null
+    if (!kind || kind === 'merge' || !gitDir) return null
+    const read = (name: string) => fs.promises.readFile(path.join(gitDir, name), 'utf8').then(text => text.trim(), () => '')
 
-    let cherryPickHead: string
-    try {
-      cherryPickHead = (await fs.promises.readFile(cherryHeadPath, 'utf8')).trim().split(/\s+/)[0]
-    } catch {
-      return null
+    let branch: string, remaining: number, head: string
+    if (kind === 'rebase') {
+      // Written by `git am`, which this app never starts and cannot continue.
+      if (await fs.promises.access(path.join(gitDir, 'rebase-apply', 'applying')).then(() => true, () => false)) return null
+      const [onto, step, total, applyOnto, next, last] = await Promise.all([
+        read('rebase-merge/head-name'), read('rebase-merge/msgnum'), read('rebase-merge/end'),
+        read('rebase-apply/head-name'), read('rebase-apply/next'), read('rebase-apply/last'),
+      ])
+      // HEAD is detached while rebasing, so the branch comes from Git's record.
+      branch = (onto || applyOnto).replace(/^refs\/heads\//, '') || 'detached HEAD'
+      remaining = Math.max(0, (Number(total || last) || 0) - (Number(step || next) || 0))
+      head = await read('REBASE_HEAD') || await read('rebase-apply/original-commit')
+    } else {
+      branch = await this.currentBranch(repoPath)
+      head = await read(kind === 'revert' ? 'REVERT_HEAD' : 'CHERRY_PICK_HEAD')
+      // The list still includes the commit that is being resolved.
+      const todo = (await read('sequencer/todo')).split('\n').filter(line => line && !line.startsWith('#'))
+      remaining = Math.max(0, todo.length - 1)
     }
-    if (!cherryPickHead) return null
-
-    const subjectRes = await execSafe(['log', '-1', '--format=%s', cherryPickHead], repoPath)
-    const sourceMessage = subjectRes.exitCode === 0 ? subjectRes.stdout.trim() : ''
-
-    const unresolvedFiles = await this.unmergedPaths(repoPath)
-
-    return { cherryPickHead, sourceMessage, unresolvedFiles }
+    const subject = head ? (await execSafe(['log', '-1', '--format=%s', head], repoPath)).stdout.trim() : ''
+    return { kind, head: head || null, subject, branch, remaining, unresolvedFiles: await this.unmergedPaths(repoPath) }
   }
 
-  /** Build conflict-preview records for an in-progress cherry-pick (mirrors listInProgressConflicts). */
-  async listInProgressCherryPickConflicts(repoPath: string): Promise<ConflictPreviewFile[]> {
-    const cp = await this.cherryPickInProgress(repoPath)
-    if (!cp) return []
-    const label = cp.sourceMessage
-      ? `${cp.cherryPickHead.slice(0, 7)} ${cp.sourceMessage.slice(0, 60)}`
-      : cp.cherryPickHead.slice(0, 7)
-    return this._buildConflictPreviews(repoPath, cp.unresolvedFiles, 'CHERRY_PICK_HEAD', label)
+  async listPausedConflicts(repoPath: string, operation: PausedOperation): Promise<ConflictPreviewFile[]> {
+    const label = operation.head ? `${operation.head.slice(0, 7)} ${operation.subject.slice(0, 60)}`.trim() : 'incoming'
+    // Undoing a commit brings back the version before it.
+    const theirRef = !operation.head ? 'HEAD' : operation.kind === 'revert' ? operation.head + '^' : operation.head
+    return this._buildConflictPreviews(repoPath, operation.unresolvedFiles, theirRef,
+      operation.kind === 'revert' ? 'before ' + label : label, operation.kind === 'rebase' ? 'updated base' : undefined)
   }
 
-  /** Finalize an in-progress cherry-pick after all conflicts have been resolved. */
-  async continueCherryPick(repoPath: string): Promise<void> {
-    const unresolvedFiles = await this.unmergedPaths(repoPath)
-    if (unresolvedFiles.length > 0) {
-      throw new Error(`Resolve all cherry-pick conflicts before finalizing:\n${unresolvedFiles.join('\n')}`)
+  /**
+   * Finish the current commit and apply the rest. Returns the operation again
+   * when Git stopped at a later commit, or null when everything is done.
+   */
+  async continuePausedOperation(repoPath: string): Promise<PausedOperation | null> {
+    const operation = await this.pausedOperation(repoPath)
+    if (!operation) throw new Error('No cherry-pick, revert or rebase is in progress.')
+    if (operation.unresolvedFiles.length > 0) {
+      throw new Error(`Resolve all conflicts before continuing the ${operation.kind}:\n${operation.unresolvedFiles.join('\n')}`)
     }
-    // Keeping our side of every file can leave nothing to commit, which
-    // `git commit` rejects. Skipping ends the cherry-pick; with the index equal
-    // to HEAD it changes no files.
-    const staged = await execSafe(['diff', '--cached', '--quiet', '--ignore-submodules=none', 'HEAD'], repoPath)
-    if (staged.exitCode === 0) {
-      await exec(['cherry-pick', '--skip'], repoPath)
-      return
-    }
-    // `git commit --no-edit` reuses the prepared commit message git stored
-    // in .git/MERGE_MSG when cherry-pick was paused, and clears CHERRY_PICK_HEAD
-    // on success — same effect as `cherry-pick --continue` but without ever
-    // spawning an editor (matches how continueMerge works).
-    await exec(['commit', '--no-edit'], repoPath)
+    // Keeping our side of every file can leave nothing to commit, which Git
+    // rejects. Skipping moves on; with the index equal to HEAD it changes no
+    // files. A rebase drops such a commit by itself.
+    const empty = operation.kind !== 'rebase' && operation.head !== null
+      && (await execSafe(['diff', '--cached', '--quiet', '--ignore-submodules=none', 'HEAD'], repoPath)).exitCode === 0
+    // ':' keeps the prepared message without starting an editor.
+    const res = await execSafe(await this.authenticatedArgs(repoPath,
+      ['-c', 'core.editor=:', operation.kind, empty ? '--skip' : '--continue']), repoPath)
+    const next = await this.pausedOperation(repoPath)
+    // Git also exits with an error when the next commit conflicts. That is progress, not a failure.
+    const advanced = next && (next.head !== operation.head || next.remaining !== operation.remaining)
+    if (res.exitCode !== 0 && !advanced) throw new Error(res.stderr || res.stdout || `The ${operation.kind} could not continue.`)
+    return next
   }
 
-  /** Cancel an in-progress cherry-pick, restoring the working tree. */
-  async abortCherryPick(repoPath: string): Promise<void> {
-    const res = await execSafe(['cherry-pick', '--abort'], repoPath)
-    if (res.exitCode !== 0) {
-      throw new Error(res.stderr || res.stdout || 'No cherry-pick is currently in progress.')
-    }
+  /** Cancel the whole operation and return to where it started. */
+  async abortPausedOperation(repoPath: string): Promise<void> {
+    const operation = await this.pausedOperation(repoPath)
+    if (!operation) throw new Error('No cherry-pick, revert or rebase is in progress.')
+    const res = await execSafe(await this.authenticatedArgs(repoPath, [operation.kind, '--abort']), repoPath)
+    if (res.exitCode !== 0) throw new Error(res.stderr || res.stdout || `The ${operation.kind} could not be aborted.`)
   }
 
   /**

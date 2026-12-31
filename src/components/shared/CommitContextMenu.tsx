@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ipc, CommitEntry } from '@/ipc'
+import { routePausedOperation } from '@/stores/conflictStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { useDialogStore } from '@/stores/dialogStore'
 import { confirmCherryPick } from '@/lib/confirmCherryPick'
@@ -98,7 +99,9 @@ export function CommitContextMenu({ commit, repoPath, remoteUrl, x, y, onClose, 
       await opRun('Reverting commit…', () => ipc.gitRevert(repoPath, commit.hash, false))
       bumpSyncTick()
       onRefresh()
-    } catch (e) { await dialog.alert({ title: 'Revert failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Revert failed', message: String(e) })
+    }
   }
 
   const handleCreateBranch = async () => {
@@ -123,7 +126,9 @@ export function CommitContextMenu({ commit, repoPath, remoteUrl, x, y, onClose, 
       await opRun('Cherry-picking…', () => ipc.gitCherryPick(repoPath, commit.hash))
       bumpSyncTick()
       onRefresh()
-    } catch (e) { await dialog.alert({ title: 'Cherry-pick failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Cherry-pick failed', message: String(e) })
+    }
   }
 
   const handleUndoCommit = async () => {

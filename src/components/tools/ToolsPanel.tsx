@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { ipc, BranchInfo, CommitEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
 import { confirmCherryPick } from '@/lib/confirmCherryPick'
+import { routePausedOperation } from '@/stores/conflictStore'
 import { useRepoStore } from '@/stores/repoStore'
 import { useEnginePluginStore } from '@/stores/enginePluginStore'
 import { FilePathText } from '@/components/ui/FilePathText'
@@ -14,7 +15,6 @@ interface ToolsPanelProps {
   onRefresh: () => void
   indexRecoveryRequest?: number
   /** Called when a cherry-pick fails with a conflict — host opens the conflict dialog. */
-  onCherryPickConflict?: () => void
 }
 
 type ToolId = 'restore' | 'revert' | 'cherrypick' | 'reset' | 'help' | 'plugins'
@@ -28,7 +28,7 @@ const TOOLS: { id: ToolId; label: string; icon: string; desc: string }[] = [
 ]
 const PLUGINS_TOOL: typeof TOOLS[number] = { id: 'plugins', label: 'Engine Plugins', icon: '🧩', desc: "Install your team's Unreal Engine plugins" }
 
-export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRecoveryRequest = 0 }: ToolsPanelProps) {
+export function ToolsPanel({ repoPath, onRefresh, indexRecoveryRequest = 0 }: ToolsPanelProps) {
   const [pickedTool, setActiveTool] = useState<ToolId>('restore')
   useEffect(() => { if (indexRecoveryRequest > 0) setActiveTool('help') }, [indexRecoveryRequest])
   const opRun = useOperationStore(s => s.run)
@@ -52,7 +52,8 @@ export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRec
   const activeTool = pickedTool === 'plugins' && !showPlugins ? 'restore' : pickedTool
 
   const run = async (label: string, fn: () => Promise<void>) => {
-    try { await opRun(label, fn); bumpSyncTick(); onRefresh() } catch (e) { alert(String(e)) }
+    try { await opRun(label, fn); bumpSyncTick(); onRefresh() }
+    catch (e) { if (!await routePausedOperation(repoPath)) alert(String(e)) }
   }
 
   return (
@@ -84,7 +85,7 @@ export function ToolsPanel({ repoPath, onRefresh, onCherryPickConflict, indexRec
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {activeTool === 'restore'    && <RestoreTool    repoPath={repoPath} run={run} />}
         {activeTool === 'revert'     && <RevertTool     repoPath={repoPath} run={run} />}
-        {activeTool === 'cherrypick' && <CherryPickTool repoPath={repoPath} onRefresh={onRefresh} onConflict={onCherryPickConflict} />}
+        {activeTool === 'cherrypick' && <CherryPickTool repoPath={repoPath} onRefresh={onRefresh} />}
         {activeTool === 'reset'      && <ResetTool      repoPath={repoPath} run={run} />}
         {activeTool === 'help'       && <IndexRecoveryTool key={repoPath} repoPath={repoPath} onRefresh={onRefresh} />}
         {activeTool === 'plugins'    && (
@@ -495,10 +496,9 @@ function RevertTool({ repoPath, run }: { repoPath: string; run: (label: string, 
 
 // ── Cherry-pick Tool ──────────────────────────────────────────────────────────
 
-function CherryPickTool({ repoPath, onRefresh, onConflict }: {
+function CherryPickTool({ repoPath, onRefresh }: {
   repoPath: string
   onRefresh: () => void
-  onConflict?: () => void
 }) {
   const [hash, setHash] = useState('')
   const [sourceRef, setSourceRef] = useState<string>('')   // empty = current branch (HEAD)
@@ -519,14 +519,7 @@ function CherryPickTool({ repoPath, onRefresh, onConflict }: {
       bumpSyncTick()
       onRefresh()
     } catch (e) {
-      // Cherry-pick may have left CHERRY_PICK_HEAD — if so, it's a recoverable
-      // conflict we can resolve via the dialog. Otherwise it's a real error.
-      const inProgress = await ipc.cherryPickInProgress(repoPath).catch(() => null)
-      if (inProgress && onConflict) {
-        onConflict()
-      } else {
-        alert(String(e))
-      }
+      if (!await routePausedOperation(repoPath)) alert(String(e))
     }
   }
 
@@ -548,8 +541,7 @@ function CherryPickTool({ repoPath, onRefresh, onConflict }: {
         <div style={{ marginTop: 24, padding: 14, background: 'rgba(77,157,255,0.06)', border: '1px solid rgba(77,157,255,0.2)', borderRadius: 6 }}>
           <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#4d9dff', fontWeight: 600, marginBottom: 4 }}>Note</div>
           <div style={{ fontFamily: 'var(--lg-font-ui)', fontSize: 12, color: '#8b94b0', lineHeight: 1.6 }}>
-            If the cherry-pick causes conflicts, resolve them in the Changes panel and commit manually.
-            Run <code style={{ fontFamily: 'var(--lg-font-mono)' }}>git cherry-pick --abort</code> in a terminal to cancel.
+            If the cherry-pick causes conflicts, a window opens where you choose a version for each file, or abort.
           </div>
         </div>
       </div>

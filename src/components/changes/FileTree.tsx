@@ -3,7 +3,9 @@ import { isModalOpen } from '@/lib/useDialogOverlayDismiss'
 import { useRepoStore } from '@/stores/repoStore'
 import { createStageGuard } from '@/lib/staging'
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { FileStatus, Lock, ipc } from '@/ipc'
+import { FileStatus, Lock, PausedOperation, ipc } from '@/ipc'
+import { useConflictStore } from '@/stores/conflictStore'
+import { PAUSED_OPERATION_NAME } from '@/lib/pausedOperation'
 import { useOperationStore } from '@/stores/operationStore'
 import { FileRow } from './FileRow'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
@@ -234,20 +236,29 @@ export function FileTree({
   // Offering "Discard all changes" over thirteen thousand merge-staged files
   // is what sent a user into an hour of waiting for the wrong operation.
   const [mergeBranch, setMergeBranch] = useState<string | null>(null)
+  const [paused, setPaused] = useState<PausedOperation | null>(null)
+  const pausedName = paused && PAUSED_OPERATION_NAME[paused.kind]
   // Keyed on what a merge changes, not the array: every refresh yields a new
   // array, and each lookup costs several git processes on a large repository.
+  // An operation finished elsewhere bumps the tick without touching the files.
+  const syncTick = useRepoStore(s => s.syncTick)
   const hasUnmerged = useMemo(() => files.some(isUnmerged), [files])
   const mergeKey = `${files.length}:${hasUnmerged}`
   useEffect(() => {
     let cancelled = false
-    if (!repoPath) { setMergeBranch(null); return }
-    ipc.mergeInProgress(repoPath)
-      .then(m => { if (!cancelled) setMergeBranch(m ? (m.mergedBranch || 'the merge') : null) })
-      .catch(() => { if (!cancelled) setMergeBranch(null) })
+    if (!repoPath) { setMergeBranch(null); setPaused(null); return }
+    ipc.pausedOperation(repoPath, false).catch(() => null)
+      .then(async operation => ({ operation, merge: operation ? null : await ipc.mergeInProgress(repoPath) }))
+      .then(({ operation, merge }) => {
+        if (cancelled) return
+        setPaused(operation)
+        setMergeBranch(operation ? operation.kind : merge ? (merge.mergedBranch || 'the merge') : null)
+      })
+      .catch(() => { if (!cancelled) { setMergeBranch(null); setPaused(null) } })
     return () => { cancelled = true }
     // A merge starting or ending moves the changed-file count or the
     // unmerged state.
-  }, [repoPath, mergeKey])
+  }, [repoPath, mergeKey, syncTick])
   const unlockFiles = useLockStore(s => s.unlockFiles)
   const { accounts, currentAccountId } = useAuthStore()
   const currentLogin = accounts.find(a => a.userId === currentAccountId)?.login ?? null
@@ -461,11 +472,11 @@ export function FileTree({
     const candidates = scope === 'changed' ? changedFiles : scope === 'added' ? addedFiles : files
     if (busy || (!mergeBranch && candidates.length === 0)) return
     const abort = Boolean(mergeBranch)
-    const label = abort ? 'Abort Merge' : scope === 'changed' ? 'Discard Changed' : scope === 'added' ? 'Discard Added' : 'Discard'
+    const label = abort ? `Abort ${pausedName ?? 'Merge'}` : scope === 'changed' ? 'Discard Changed' : scope === 'added' ? 'Discard Added' : 'Discard'
     const ok = await dialog.confirm({
-      title: abort ? `Abort the merge from ${mergeBranch}` : label,
+      title: abort && !paused ? `Abort the merge from ${mergeBranch}` : label,
       message: abort
-        ? 'This will abandon the in-progress merge and restore the branch to its previous state.'
+        ? `This will abandon the in-progress ${paused?.kind ?? 'merge'} and restore the branch to its previous state.`
         : `Discard ${candidates.length} ${scope === 'all' ? 'local' : scope} file${candidates.length === 1 ? '' : 's'}?`,
       detail: abort ? 'Untracked files are kept.' : scope === 'changed'
         ? 'Staged and working-tree changes will be restored. Added files are kept. This cannot be undone.'
@@ -473,8 +484,10 @@ export function FileTree({
       confirmLabel: label, danger: true,
     })
     if (!ok) return
-    await run(abort ? 'Aborting merge' : 'Discarding files', async () => {
-      if (abort) {
+    await run(abort ? `Aborting ${paused?.kind ?? 'merge'}` : 'Discarding files', async () => {
+      if (abort && paused) {
+        await ipc.pausedOperationAbort(repoPath)
+      } else if (abort) {
         await ipc.discardAll(repoPath)
       } else if (scope === 'all') {
         await ipc.discardAll(repoPath)
@@ -549,11 +562,12 @@ export function FileTree({
           }}
         />
         <ActionBtn
-          label={mergeBranch ? 'Abort Merge' : 'Discard'}
+          label={mergeBranch ? `Abort ${pausedName ?? 'Merge'}` : 'Discard'}
           danger
           disabled={busy || (!mergeBranch && files.length === 0)}
           onClick={() => { void handleToolbarDiscard('all') }}
         />
+        {paused && <ActionBtn label={`Resolve ${pausedName}…`} disabled={busy} onClick={() => useConflictStore.getState().openPaused(repoPath)} />}
         {!mergeBranch && <DiscardDropdown
           disabled={busy}
           changedDisabled={changedFiles.length === 0}

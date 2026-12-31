@@ -312,6 +312,7 @@ test('LG-057/059 PR reads paginate and deduplicate; merges send reviewed SHA and
   const { gitHubService: service } = component('electron/services/GitHubService.ts', {
     './LogService': { logService: logger }, '../util/network': { boundedFetch: async (url, options) => {
       if(options.method === 'PUT') { body = JSON.parse(options.body); return { ok: true, json: async () => ({ merged: merge, message: 'Head changed' }) } }
+      if (/\/pulls\/\d+$/.test(url)) return { ok: true, json: async () => ({ head: { repo: { full_name: 'O/r' } }, base: { repo: { full_name: 'o/r' } } }) }
       reads++; const page = Number(new URL(url).searchParams.get('page'))
       const batch = Array.from({ length: page === 1 ? 100 : 2 }, (_, i) => url.includes('/files?') ? { filename: 'file-'+page+'-'+i } : {
         number:page*100+i,title:'PR',html_url:'',user:{login:'a'},head:{ref:'head',sha:'a'.repeat(40)},base:{ref:'main',sha:'b'.repeat(40)},updated_at:'',created_at:'',draft:false,

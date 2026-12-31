@@ -4,7 +4,7 @@ import { useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { usePRReviewStore } from '@/stores/prReviewStore'
 // Typed wrappers around window.lucidGit.*
 import type { IndexDiagnosis, IndexRepairResult, IndexRecoveryBlockers, IndexLockRecoveryResult, RecoveryGitTask } from '../electron/indexRecoveryTypes'
-import type { BlueprintRequest, BlueprintComparison, LevelOverview, LevelRequest, MeshMaterials } from '../electron/blueprintTypes'
+import type { BlueprintRequest, BlueprintComparison, LevelMaterials, LevelMaterialsRequest, LevelOverview, LevelRequest, LevelShapes, MeshMaterials } from '../electron/blueprintTypes'
 import { runFetch, type FetchActivity } from './lib/fetchActivity'
 import { isCancellation } from '../electron/cancellation'
 import { createBlueprintClient } from './lib/blueprintClient'
@@ -103,6 +103,22 @@ export interface ContributorInfo {
   lastEditedAt: string   // ISO date string
   lastCommitMessage: string
   sizeBytes: number
+}
+
+/**
+ * A cherry-pick, revert or rebase that stopped and waits for the user.
+ * In all three, Git's "ours" is what HEAD has and "theirs" is the incoming
+ * side. During a rebase HEAD is the updated base, so the user's own commit is "theirs".
+ */
+export interface PausedOperation {
+  kind: 'cherry-pick' | 'revert' | 'rebase'
+  /** Commit being applied; null when only later commits of a series are waiting. */
+  head: string | null
+  subject: string
+  branch: string
+  /** Commits still to apply after this one. */
+  remaining: number
+  unresolvedFiles: string[]
 }
 
 export interface ConflictPreviewFile {
@@ -689,6 +705,8 @@ export interface PullRequest {
   author: string
   headBranch: string
   headRepo: string | null
+  /** Comes from another repository. The app never merges these. */
+  fromFork?: boolean
   baseBranch: string
   draft: boolean
   createdAt: string
@@ -932,16 +950,14 @@ export interface LucidGitAPI {
 
   // Git Tools
   gitRestoreFile: (repoPath: string, filePath: string, fromHash: string) => Promise<void>
-  gitRevert: (repoPath: string, hash: string, noCommit: boolean) => Promise<void>
-  gitCherryPick: (repoPath: string, hash: string, noCommit?: boolean) => Promise<void>
-  cherryPickInProgress: (repoPath: string, includeConflictDetails?: boolean) => Promise<{
-    cherryPickHead: string
-    sourceMessage: string
-    unresolvedFiles: string[]
-    conflicts: ConflictPreviewFile[]
-  } | null>
-  cherryPickContinue: (repoPath: string) => Promise<void>
-  cherryPickAbort: (repoPath: string) => Promise<void>
+  /** Several commits run as one series, in the given order, that can be continued or aborted as a whole. */
+  gitRevert: (repoPath: string, hashes: string | string[], noCommit: boolean) => Promise<void>
+  gitCherryPick: (repoPath: string, hashes: string | string[], noCommit?: boolean) => Promise<void>
+  /** The cherry-pick, revert or rebase waiting for the user. Without details it only reads a few marker files. */
+  pausedOperation: (repoPath: string, includeConflictDetails?: boolean) => Promise<(PausedOperation & { conflicts: ConflictPreviewFile[] }) | null>
+  /** Resolves with the operation again when it stopped at a later commit. */
+  pausedOperationContinue: (repoPath: string) => Promise<PausedOperation | null>
+  pausedOperationAbort: (repoPath: string) => Promise<void>
   getIndexLockInfo: (repoPath: string) => Promise<{ path: string; ageSeconds: number; mtimeMs: number } | null>
   removeIndexLock: (repoPath: string) => Promise<boolean>
   aheadFilePaths: (repoPath: string) => Promise<string[]>
@@ -961,6 +977,8 @@ export interface LucidGitAPI {
   blueprintCancel: (requestId: string) => Promise<void>
   blueprintStamp: (repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => Promise<string>
   levelOverview: (repoPath: string, request: LevelRequest) => Promise<LevelOverview>
+  levelMaterials: (repoPath: string, request: LevelMaterialsRequest) => Promise<LevelMaterials>
+  levelShapes: (repoPath: string, filePath: string, packages: string[], limits: number[]) => Promise<LevelShapes>
   meshMaterials: (repoPath: string, filePath: string, packages: string[], size?: number) => Promise<MeshMaterials>
   nativeSceneRead: (key: string) => Promise<Uint8Array>
   assetRenderThumbnail: (repoPath: string, filePath: string, ref: string) => Promise<string | null>
@@ -1084,7 +1102,7 @@ const mergeConflictingCalls = new Set([
   'openMergeWindow', 'checkout', 'stage', 'unstage', 'commit', 'commitAmend', 'applyPatch', 'push', 'pull', 'fetch',
   'createBranch', 'renameBranch', 'deleteBranch', 'deleteRemoteBranch', 'updateFromMain',
   'merge', 'mergeResolveText', 'mergeContinue', 'mergeAbort', 'mergeAbortRetryUpdate',
-  'gitRestoreFile', 'gitRevert', 'gitCherryPick', 'cherryPickContinue', 'cherryPickAbort',
+  'gitRestoreFile', 'gitRevert', 'gitCherryPick', 'pausedOperationContinue', 'pausedOperationAbort',
   'gitResetTo', 'discard', 'discardAll', 'stashSave', 'stashApply', 'stashPop', 'stashDrop',
   'repairIndex', 'undoIndexRepair', 'stopIndexTasks', 'recoverIndexLock', 'removeIndexLock', 'rebaseAbort',
   'lfsRestore', 'lfsTrack', 'lfsUntrack', 'lfsMigrate', 'lfsLocksRepair',

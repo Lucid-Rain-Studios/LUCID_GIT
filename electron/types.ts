@@ -220,6 +220,22 @@ export interface ContributorInfo {
   sizeBytes: number
 }
 
+/**
+ * A cherry-pick, revert or rebase that stopped and waits for the user.
+ * In all three, Git's "ours" is what HEAD has and "theirs" is the incoming
+ * side. During a rebase HEAD is the updated base, so the user's own commit is "theirs".
+ */
+export interface PausedOperation {
+  kind: 'cherry-pick' | 'revert' | 'rebase'
+  /** Commit being applied; null when only later commits of a series are waiting. */
+  head: string | null
+  subject: string
+  branch: string
+  /** Commits still to apply after this one. */
+  remaining: number
+  unresolvedFiles: string[]
+}
+
 export interface ConflictPreviewFile {
   path: string
   type: 'text' | 'binary' | 'ue-asset'

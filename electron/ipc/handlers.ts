@@ -12,7 +12,7 @@ import { previewLocalization } from '../services/LocalizationService'
 import { blueprintRevisionService } from '../services/BlueprintRevisionService'
 import { nativeSceneService } from '../services/NativeSceneService'
 import { fastGeometryService } from '../services/FastGeometryService'
-import type { BlueprintRequest, LevelRequest } from '../blueprintTypes'
+import type { BlueprintRequest, LevelMaterialsRequest, LevelRequest } from '../blueprintTypes'
 import { presenceService } from '../services/PresenceService'
 import { firebasePresenceService, validateFirebaseConfig } from '../services/FirebasePresenceService'
 import { PresenceSession } from '../services/PresenceSession'
@@ -102,7 +102,7 @@ const EXCLUSIVE_CHANNELS = new Set<string>([
   // index.lock out from under the next checkout.
   CHANNELS.GIT_MERGE_RESOLVE_TEXT, CHANNELS.GIT_MERGE_CONTINUE, CHANNELS.GIT_MERGE_ABORT,
   CHANNELS.GIT_MERGE_ABORT_RETRY_UPDATE,
-  CHANNELS.GIT_CHERRY_PICK, CHANNELS.GIT_CHERRY_PICK_CONTINUE, CHANNELS.GIT_CHERRY_PICK_ABORT,
+  CHANNELS.GIT_CHERRY_PICK, CHANNELS.GIT_PAUSED_CONTINUE, CHANNELS.GIT_PAUSED_ABORT,
   CHANNELS.GIT_REVERT, CHANNELS.GIT_REBASE_ABORT, CHANNELS.GIT_RESTORE_FILE,
   CHANNELS.GIT_STASH_SAVE, CHANNELS.GIT_STASH_POP, CHANNELS.GIT_STASH_APPLY, CHANNELS.GIT_STASH_DROP,
   CHANNELS.GIT_COMMIT_AMEND, CHANNELS.GIT_APPLY_PATCH,
@@ -1303,29 +1303,28 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     gitService.restoreFile(repoPath, filePath, fromHash)
   )
 
-  handle(CHANNELS.GIT_REVERT, (_event, repoPath: string, hash: string, noCommit: boolean) =>
-    runGitOp('Revert', () => gitService.revert(repoPath, hash, noCommit))
+  handle(CHANNELS.GIT_REVERT, (_event, repoPath: string, hashes: string | string[], noCommit: boolean) =>
+    runGitOp('Revert', () => gitService.revert(repoPath, hashes, noCommit))
   )
 
-  handle(CHANNELS.GIT_CHERRY_PICK, (_event, repoPath: string, hash: string, noCommit?: boolean) =>
-    runGitOp('Cherry-pick', () => gitService.cherryPick(repoPath, hash, noCommit))
+  handle(CHANNELS.GIT_CHERRY_PICK, (_event, repoPath: string, hashes: string | string[], noCommit?: boolean) =>
+    runGitOp('Cherry-pick', () => gitService.cherryPick(repoPath, hashes, noCommit))
   )
 
-  handle(CHANNELS.GIT_CHERRY_PICK_IN_PROGRESS, async (_event, repoPath: string, includeConflictDetails = true) => {
+  handle(CHANNELS.GIT_PAUSED_OPERATION, async (_event, repoPath: string, includeConflictDetails = true) => {
     return withRepoSlot(repoPath, 'read', async () => {
-      const state = await gitService.cherryPickInProgress(repoPath)
+      const state = await gitService.pausedOperation(repoPath)
       if (!state) return null
-      const conflicts = includeConflictDetails ? await gitService.listInProgressCherryPickConflicts(repoPath) : []
+      const conflicts = includeConflictDetails ? await gitService.listPausedConflicts(repoPath, state) : []
       return { ...state, conflicts }
-    }, undefined, CHANNELS.GIT_CHERRY_PICK_IN_PROGRESS)
+    }, undefined, CHANNELS.GIT_PAUSED_OPERATION)
   })
 
-  handle(CHANNELS.GIT_CHERRY_PICK_CONTINUE, async (_event, repoPath: string) => {
-    await runGitOp('Finalize cherry-pick', () => gitService.continueCherryPick(repoPath))
-  })
+  handle(CHANNELS.GIT_PAUSED_CONTINUE, async (_event, repoPath: string) =>
+    runGitOp('Continue operation', () => gitService.continuePausedOperation(repoPath)))
 
-  handle(CHANNELS.GIT_CHERRY_PICK_ABORT, async (_event, repoPath: string) => {
-    await runGitOp('Abort cherry-pick', () => gitService.abortCherryPick(repoPath))
+  handle(CHANNELS.GIT_PAUSED_ABORT, async (_event, repoPath: string) => {
+    await runGitOp('Abort operation', () => gitService.abortPausedOperation(repoPath))
   })
 
   handle(CHANNELS.GIT_INDEX_LOCK_INFO, async (_event, repoPath: string) => {
@@ -1385,13 +1384,16 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   })
   handle(CHANNELS.BLUEPRINT_CANCEL, (event, requestId: string) => { for (const kind of ['', 'level:']) blueprintReads.get(kind + event.sender.id + ':' + requestId)?.abort() })
   handle(CHANNELS.BLUEPRINT_STAMP, (_event, repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => blueprintRevisionService.stamp(repoPath, request))
-  handle(CHANNELS.LEVEL_OVERVIEW, async (event, repoPath: string, request: LevelRequest) => {
-    // Only the level a window is showing is worth reading; BLUEPRINT_CANCEL ends it when the viewer moves on.
-    const key = 'level:' + event.sender.id + ':' + request.requestId, controller = new AbortController(), destroyed = () => controller.abort()
-    blueprintReads.set(key, controller); event.sender.once('destroyed', destroyed)
-    try { return await blueprintRevisionService.level(repoPath, request, controller.signal) }
-    finally { event.sender.removeListener('destroyed', destroyed); blueprintReads.delete(key) }
-  })
+  // Only the level a window is showing is worth reading; BLUEPRINT_CANCEL ends it when the viewer moves on.
+  const levelRead = async <T>(sender: Electron.WebContents, requestId: string | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const key = 'level:' + sender.id + ':' + requestId, controller = new AbortController(), destroyed = () => controller.abort()
+    blueprintReads.set(key, controller); sender.once('destroyed', destroyed)
+    try { return await read(controller.signal) }
+    finally { sender.removeListener('destroyed', destroyed); blueprintReads.delete(key) }
+  }
+  handle(CHANNELS.LEVEL_OVERVIEW, (event, repoPath: string, request: LevelRequest) => levelRead(event.sender, request.requestId, signal => blueprintRevisionService.level(repoPath, request, signal)))
+  handle(CHANNELS.LEVEL_MATERIALS, (event, repoPath: string, request: LevelMaterialsRequest) => levelRead(event.sender, request.requestId, signal => blueprintRevisionService.levelMaterials(repoPath, request, signal)))
+  handle(CHANNELS.LEVEL_SHAPES, (_event, repoPath: string, filePath: string, packages: string[], limits: number[]) => fastGeometryService.shapes(repoPath, filePath, packages, limits))
   handle(CHANNELS.MESH_MATERIALS, (_event, repoPath: string, filePath: string, packages: string[], size?: number) => fastGeometryService.materials(repoPath, filePath, packages, size))
   handle(CHANNELS.NATIVE_SCENE_READ, (_event, key: string) => nativeSceneService.read(key))
 

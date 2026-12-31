@@ -81,6 +81,7 @@ test('Timeline switches between HEAD history and fetched branches without mixing
         return commits
       },
       mergeInProgress: async () => null,
+      pausedOperation: async () => null,
       forecastPause: async () => {},
       forecastResume: async () => {},
       logRendererEvent: async () => {},

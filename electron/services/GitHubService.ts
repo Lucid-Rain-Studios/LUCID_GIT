@@ -51,10 +51,20 @@ export interface PullRequest {
   baseSha: string
   headBranch: string
   headRepo: string | null   // owner/name; differs from the target repo for fork PRs
+  fromFork: boolean         // comes from another repository; never merged by the app
   baseBranch: string
   draft: boolean
   createdAt: string
   updatedAt: string
+}
+
+type RepoName = { repo?: { full_name: string } | null }
+type ForkCheck = { head: RepoName; base: RepoName }
+
+/** A deleted source repository can only have been a fork. GitHub's own base name stays right after a rename. */
+function isForkPR(pr: ForkCheck, target: { owner: string; repo: string }): boolean {
+  const base = pr.base.repo?.full_name ?? target.owner + '/' + target.repo
+  return pr.head.repo?.full_name.toLowerCase() !== base.toLowerCase()
 }
 
 export interface PRActionArgs {
@@ -293,7 +303,7 @@ class GitHubService {
       created_at: string; updated_at: string
       user: { login: string }
       head: { ref: string; sha: string; repo?: { full_name: string } | null }
-      base: { ref: string; sha: string }
+      base: { ref: string; sha: string; repo?: { full_name: string } | null }
     }>
     try {
       data = []
@@ -323,6 +333,7 @@ class GitHubService {
       baseSha: pr.base.sha,
       headBranch: pr.head.ref,
       headRepo: pr.head.repo?.full_name ?? null,
+      fromFork: isForkPR(pr, args),
       baseBranch: pr.base.ref,
       draft: pr.draft,
       createdAt: pr.created_at,
@@ -381,6 +392,10 @@ class GitHubService {
     // (which uses --no-ff). 'squash' would collapse the source branch into a
     // single commit on main, hiding the original commit history.
     if (!args.expectedSha || !/^[0-9a-f]{40,64}$/i.test(args.expectedSha)) throw new Error('A verified PR head revision is required. Refresh and review the PR again.')
+    // The team only merges its own branches. Checked here, not only in the
+    // review window, so no caller can merge code from another repository.
+    const pr = await ghFetch(token, `/repos/${args.owner}/${args.repo}/pulls/${args.prNumber}`) as ForkCheck
+    if (isForkPR(pr, args)) throw new Error(`PR #${args.prNumber} comes from another repository${pr.head.repo ? ` (${pr.head.repo.full_name})` : ''}. Only branches of ${args.owner}/${args.repo} can be merged.`)
     const result = await ghFetch(token, `/repos/${args.owner}/${args.repo}/pulls/${args.prNumber}/merge`, 'PUT', {
       merge_method: 'merge', sha: args.expectedSha,
     }) as { merged?: boolean; message?: string }

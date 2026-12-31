@@ -9,7 +9,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 function harness(files, ipc, options = {}) {
   const confirmations = [], unlocked = [], errors = [], batches = [], prompts = []
   const c = component('src/components/changes/FileTree.tsx', {
-    '@/ipc': { ipc: { mergeInProgress: async () => null, ...ipc } },
+    '@/ipc': { ipc: { mergeInProgress: async () => null, pausedOperation: async () => null, ...ipc } },
     '@/stores/operationStore': { useOperationStore: store({ run: (_, fn) => fn() }) },
     '@/stores/dialogStore': { useDialogStore: store({
       confirm: async args => { confirmations.push(args); return options.confirm !== false },
@@ -290,4 +290,20 @@ test('Discard Changed restores a staged rename without discarding an unrelated s
   expect(fs.readFileSync(path.join(repo, 'original.txt'), 'utf8')).toBe('original')
   expect(fs.existsSync(path.join(repo, 'renamed.txt'))).toBe(false)
   expect(git(repo, 'show', ':new.txt')).toBe('keep')
+})
+
+test('a paused revert offers its own resolver and abort, without the merge or discard actions', async () => {
+  const calls = []
+  const h = harness(files, {
+    pausedOperation: async () => ({ kind: 'revert', head: 'abc', subject: 'Old', branch: 'main', remaining: 0, unresolvedFiles: [] }),
+    mergeInProgress: async () => { calls.push('merge'); return null },
+    pausedOperationAbort: async repo => calls.push(['abort', repo]), discardAll: async () => calls.push('discard'),
+  })
+  h.render(); h.c.effects.forEach(effect => effect()); await flush()
+  const tree = h.render()
+  expect(select(tree)).toBeNull()
+  expect(find(tree, node => node.props?.label === 'Resolve Revert…')).toBeTruthy()
+  find(tree, node => node.props?.label === 'Abort Revert').props.onClick(); await flush()
+  expect(h.confirmations[0].message).toContain('in-progress revert')
+  expect(calls).toEqual([['abort', 'repo']])
 })

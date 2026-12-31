@@ -36,7 +36,7 @@ test('Timeline file ranges follow visible order, keep an anchor, and prune hidde
     await page.setContent('<div id="root" style="width:650px;height:650px;display:flex"></div>')
     await page.evaluate(() => {
       window.confirmations = []; window.writes = []
-      window.lucidGit = { mergeInProgress: async () => null,
+      window.lucidGit = { mergeInProgress: async () => null, pausedOperation: async () => null,
         stage: async () => window.writes.push('stage'), unstage: async () => window.writes.push('unstage'),
         discard: async () => window.writes.push('discard') }
     })

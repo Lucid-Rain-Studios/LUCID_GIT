@@ -5,14 +5,14 @@ let browser, bundle, css
 
 test.beforeAll(async () => {
   const built = await esbuild.build({ absWorkingDir: root, bundle: true, write: false, outdir: 'fixture', jsx: 'automatic',
-    stdin: { resolveDir: root, loader: 'jsx', contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {CherryPickConflictDialog} from './src/components/merge/CherryPickConflictDialog';import {PushBlockedByLocksDialog} from './src/components/locks/PushBlockedByLocksDialog';createRoot(document.getElementById('root')).render(<><button onClick={()=>window.browsed=true}>Browse repository</button><footer id="dismissed-progress"/><div id="repository-progress"/>{window.cherry ? <CherryPickConflictDialog onClose={()=>window.closedDialog=true} onResolved={()=>window.resolved=true}/> : <PushBlockedByLocksDialog errorMessage="Cannot update locked files." onClose={()=>window.closedDialog=true} onPushed={()=>window.pushed=true}/>}</>);` },
+    stdin: { resolveDir: root, loader: 'jsx', contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {PausedOperationDialog} from './src/components/merge/PausedOperationDialog';import {PushBlockedByLocksDialog} from './src/components/locks/PushBlockedByLocksDialog';createRoot(document.getElementById('root')).render(<><button onClick={()=>window.browsed=true}>Browse repository</button><footer id="dismissed-progress"/><div id="repository-progress"/>{window.cherry ? <PausedOperationDialog onClose={()=>window.closedDialog=true} onResolved={()=>window.resolved=true}/> : <PushBlockedByLocksDialog errorMessage="Cannot update locked files." onClose={()=>window.closedDialog=true} onPushed={()=>window.pushed=true}/>}</>);` },
     plugins: [{ name: 'fixture', setup(build) {
       build.onResolve({ filter: /^@\/(ipc|stores\/(operationStore|repoStore|authStore))$/ }, args => ({ path: args.path, namespace: 'fixture' }))
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
         args.path === '@/ipc' ? `export const ipc={currentBranch:async()=> 'recovery',
-          cherryPickInProgress:async()=>({cherryPickHead:'abc123abcd',sourceMessage:'Incoming commit',conflicts:[{path:'conflict.txt',conflictType:'content',type:'text',ours:{branch:'recovery',lastContributor:{}},theirs:{branch:'incoming',lastContributor:{}}}].flatMap(f=>window.cherryPaths?window.cherryPaths.map(path=>({...f,path})):[f])}),
+          pausedOperation:async()=>({kind:'cherry-pick',head:'abc123abcd',subject:'Incoming commit',branch:'recovery',remaining:0,...window.paused,conflicts:[{path:'conflict.txt',conflictType:'content',type:'text',ours:{branch:'recovery',lastContributor:{}},theirs:{branch:'incoming',lastContributor:{}}}].flatMap(f=>window.cherryPaths?window.cherryPaths.map(path=>({...f,path})):[f])}),
           mergeResolveText:async(...args)=>window.resolutions.push(args),
-          cherryPickContinue:async()=>new Promise((resolve,reject)=>{window.finishCherry=resolve;window.failCherry=()=>reject(Error("Unable to create 'index.lock': File exists"))}),
+          pausedOperationAbort:async()=>{window.aborted=true},pausedOperationContinue:async()=>new Promise((resolve,reject)=>{window.finishCherry=resolve;window.failCherry=()=>reject(Error("Unable to create 'index.lock': File exists"))}),
           getIndexLockInfo:async()=>({path:'.git/index.lock',ageSeconds:10}),
           pushLockCheck:async()=>{if(window.failChecks)throw Error('offline');return {branch:'recovery',head:'abc',remoteUrl:'url',targetBranch:'recovery',files:window.paths,overrideReason:window.protectedBranch?'Lock verification stays enabled for pushes to the default branch.':null}},listLocks:async()=>window.paths.map((path,i)=>({id:String(i),path,owner:{login:'peer',name:'Peer'}})),push:async(...args)=>{window.pushes.push(args);await new Promise((resolve,reject)=>{window.finishPush=resolve;window.failPush=()=>reject(Error('Blocked again'))})}};export const backgroundTaskIpc=ipc;`
         : args.path.endsWith('operationStore') ? `export const useOperationStore=s=>s({run:async(_,fn)=>fn()});`
@@ -37,7 +37,7 @@ async function mount(options = {}) {
   await page.evaluate(options => {
     window.failChecks = options.fail; window.protectedBranch = options.protected
     window.paths = ['Content/Inferius/Maps/02_Lust/Streaming_Levels/02_Lust_Sub_CarnalColosseum.umap', 'Content/Inferius/Mesh_Module/Architecture/Traversal/Stairs/SM_Steps_Curved_Group_04.uasset']
-    window.pushes=[]; window.cherry=options.cherry; window.cherryPaths=options.cherryPaths; window.resolutions=[]
+    window.pushes=[]; window.cherry=options.cherry; window.cherryPaths=options.cherryPaths; window.paused=options.paused; window.resolutions=[]
   }, options)
   await page.addScriptTag({ content: bundle })
   return page
@@ -200,5 +200,35 @@ test('cherry-pick accepts one side for every file, with per-file choices collaps
   await expect.poll(() => page.evaluate(() => window.resolutions)).toEqual([
     ['repo', 'a.umap', 'theirs'], ['repo', 'b.umap', 'ours'], ['repo', 'Content/Inferius/Maps/00_Abyss/Streaming_Levels/00_TheAbyss_Sub_01_StartingArea.umap', 'theirs'],
   ])
+  await page.close()
+})
+
+test('the same dialog finishes a revert and steps through a rebase', async () => {
+  let page = await mount({ cherry: true, paused: { kind: 'revert' } })
+  await expect(page.getByText('Revert conflict')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Keep current' })).toContainText('Keep recovery')
+  await page.getByRole('button', { name: 'Undo the commit' }).click()
+  await page.getByRole('button', { name: 'Complete revert' }).click()
+  await expect.poll(() => page.evaluate(() => window.resolutions)).toEqual([['repo', 'conflict.txt', 'theirs']])
+  await page.evaluate(() => window.finishCherry(null))
+  await expect.poll(() => page.evaluate(() => window.closedDialog)).toBe(true)
+  await page.close()
+
+  page = await mount({ cherry: true, paused: { kind: 'rebase', remaining: 1 } })
+  await expect(page.getByText('1 more commit after this one')).toBeVisible()
+  // During a rebase Git calls your own commit "theirs".
+  await page.getByRole('button', { name: 'Accept yours' }).click()
+  await page.getByRole('button', { name: 'Continue rebase' }).click()
+  await expect.poll(() => page.evaluate(() => window.resolutions)).toEqual([['repo', 'conflict.txt', 'theirs']])
+  await page.evaluate(() => { window.paused = { kind: 'rebase', head: 'def4567890', subject: 'Second', remaining: 0 }; window.finishCherry(window.paused) })
+  await expect(page.getByText('def4567 — Second').first()).toBeVisible()
+  const finish = page.getByRole('button', { name: 'Complete rebase' })
+  await expect(finish).toBeDisabled() // Choices for the previous commit are not reused.
+  await page.screenshot({ path: 'test-results/paused-rebase.png' })
+  expect(await page.evaluate(() => !!window.resolved)).toBe(false)
+
+  // Closing leaves the operation waiting; only Abort cancels it.
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  expect(await page.evaluate(() => [window.closedDialog, !!window.aborted])).toEqual([true, false])
   await page.close()
 })

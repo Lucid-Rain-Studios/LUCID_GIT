@@ -64,6 +64,7 @@ function component(file, mocks = {}, globals = {}) {
       name === './PerformanceService' ? component('electron/services/PerformanceService.ts', {}, { ...globals, __privateExports: [] }).exports :
       name === '../util/performance' || name.endsWith('electron/util/performance') ? component('electron/util/performance.ts', {}, { ...globals, __privateExports: [] }).exports :
       name === '@/stores/performanceStore' ? { usePerformanceStore: store({ settings: component('electron/util/performance.ts', {}, { ...globals, __privateExports: [] }).exports.DEFAULT_PERFORMANCE }) } :
+      name === '@/lib/pausedOperation' ? component('src/lib/pausedOperation.ts').exports :
       name === '@/lib/visiblePolling' ? component('src/lib/visiblePolling.ts', {}, { ...globals, __privateExports: [] }).exports :
       name.endsWith('/util/github-login') ? component('electron/util/github-login.ts').exports :
       name.endsWith('/electron/localizationTypes') ? component('electron/localizationTypes.ts').exports :

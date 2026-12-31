@@ -62,7 +62,9 @@ test('the service lists the source repository, reads a PR and sends only given f
     } },
   }, { AbortController }).exports.gitHubService
   const target = { owner: 'org', repo: 'repo' }
-  expect((await api.listPRs('t', target)).map(p => p.headRepo)).toEqual(['Org/repo', null])
+  const listed = await api.listPRs('t', target)
+  expect(listed.map(p => p.headRepo)).toEqual(['Org/repo', null])
+  expect(listed.map(p => p.fromFork)).toEqual([false, true])
   expect(await api.getPR('t', { ...target, prNumber: 7 })).toEqual({ number: 7, htmlUrl: 'u', title: 'T', body: '', baseBranch: 'main', state: 'open' })
   await api.updatePR('t', { ...target, prNumber: 7, body: '' })
   expect(calls.at(-1)).toMatchObject({ method: 'PATCH', body: { body: '' } })
@@ -138,4 +140,23 @@ test('the create dialog switches to editing when the branch turns out to have a 
   h.render('PRDialog')
   h.effects[3](); await flush()
   expect(opened).toEqual([['repo', 'feature', 'https://github.com/org/repo.git', pr]])
+})
+
+test('the service never merges a pull request from another repository', async () => {
+  const merges = []
+  let source = { full_name: 'someone/repo' }, base = { full_name: 'Org/repo' }
+  const api = component('electron/services/GitHubService.ts', {
+    '../util/network': { boundedFetch: async (url, options) => {
+      if (options.method === 'PUT') { merges.push(url); return { ok: true, json: async () => ({ merged: true }) } }
+      return { ok: true, json: async () => ({ number: 7, head: { ref: 'main', repo: source }, base: { ref: 'main', repo: base } }) }
+    } },
+  }, { AbortController }).exports.gitHubService
+  const merge = () => api.mergePR('t', { owner: 'org', repo: 'repo', prNumber: 7, expectedSha: 'a'.repeat(40) })
+  await expect(merge()).rejects.toThrow('comes from another repository (someone/repo)')
+  source = null // The fork was deleted.
+  await expect(merge()).rejects.toThrow('comes from another repository')
+  expect(merges).toEqual([])
+  source = base = { full_name: 'org/renamed' }
+  await merge()
+  expect(merges).toHaveLength(1)
 })

@@ -61,9 +61,11 @@ export type LevelRequest = Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'left
  */
 export interface LevelOverview {
   schemaVersion: 1
-  meshes: Array<{ name: string; exact: boolean; simplified: boolean; vertexCount: number; triangleCount: number; positions: string; indices: string; matrices: string; actors: string; sides?: string
+  meshes: Array<{ name: string; exact: boolean; simplified: boolean; sourceTriangles?: number; vertexCount: number; triangleCount: number; positions: string; indices: string; matrices: string; actors: string; sides?: string
     /** With surfaces: coordinates per corner, slot per triangle, material sets by slot (-1 for none), and the set of each placement. */
-    uvs?: string; slots?: string; looks?: number[][]; look?: string; lookBefore?: string }>
+    uvs?: string; slots?: string; looks?: number[][]; look?: string; lookBefore?: string
+    /** What a viewer can leave out. Ordinary meshes have none. */
+    layer?: LevelLayer }>
   /** Material packages that `looks` points into. */
   materials?: string[]
   actors: Array<{ id: string; label: string }>
@@ -162,9 +164,31 @@ export interface NativeMeshGeometry {
   materials?: Array<{ name: string; package: string | null }>
 }
 /** Approximate base color of materials, read from the files on disk. Textures are keyed by package. */
+/** Approximate look of a material. `normal` and `packed` (occlusion, roughness, metal) are read only for the detailed view. */
+export interface SurfaceMaterial {
+  package: string; texture?: string; color?: number[]; reason?: string
+  normal?: string; packed?: string
+  /** The normal map belongs to the mesh and does not repeat with the base color. */
+  normalOwn?: boolean
+  tint?: number[]; saturation?: number; rough?: [number, number]; bumps?: number
+  /** Repeats of the texture, or the size in centimetres of one repeat when it is projected onto the world. */
+  tile?: number; world?: number
+}
+/** The base color and maps of materials in a level, with the earlier version of those that were edited. */
+export interface LevelMaterials extends Omit<MeshMaterials, 'materials'> {
+  materials: Array<SurfaceMaterial & { before?: SurfaceMaterial }>
+  /** Edited files whose saved revisions could not be read, so their materials show what is on disk. */
+  unread: number
+}
+export type LevelMaterialsRequest = Pick<LevelRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef' | 'requestId'> & { packages: string[]; detail?: boolean
+  /** Textures the viewer already has from earlier batches. */
+  held?: string[] }
+export type LevelLayer = 'foliage' | 'landscape' | 'lights'
+/** Closer shapes of meshes a level shows: as in LevelOverview, plus three signed bytes per triangle corner for normals. */
+export interface LevelShapes { schemaVersion: 1; meshes: Record<string, { triangleCount: number; positions: string; indices: string; normals: string; uvs?: string; slots?: string }> }
 export interface MeshMaterials {
   schemaVersion: 1
-  materials: Array<{ package: string; texture?: string; color?: number[]; reason?: string }>
+  materials: SurfaceMaterial[]
   textures: Record<string, { mime: 'image/png' | 'image/jpeg'; data: string }>
 }
 export interface ExternalActorPackage { left: BlueprintSide; right: BlueprintSide }

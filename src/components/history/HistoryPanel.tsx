@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ipc, CommitEntry, CommitFileChange, BranchInfo, BlameEntry, StashEntry } from '@/ipc'
 import { useOperationStore } from '@/stores/operationStore'
 import { useDialogStore } from '@/stores/dialogStore'
-import { routeConflictToResolver } from '@/stores/conflictStore'
+import { routeConflictToResolver, routePausedOperation } from '@/stores/conflictStore'
 import { useRepoStore } from '@/stores/repoStore'
 import { computeGraph, GraphNode, LANE_W, ROW_H, DOT_R, GRAPH_PAD, LineSegment } from './graphLayout'
 import { AppCheckbox } from '@/components/ui/AppCheckbox'
@@ -1244,11 +1244,12 @@ export function HistoryPanel({ repoPath }: HistoryPanelProps) {
     })
     if (!ok) return
     try {
-      for (const n of sorted)
-        await opRun(`Cherry-picking ${n.commit.hash.slice(0, 7)}…`, () => ipc.gitCherryPick(repoPath, n.commit.hash))
+      await opRun(`Cherry-picking ${sorted.length} commits…`, () => ipc.gitCherryPick(repoPath, sorted.map(n => n.commit.hash)))
       bumpSyncTick()
       loadHistoryRef.current(limitRef.current)
-    } catch (e) { await dialog.alert({ title: 'Cherry-pick failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Cherry-pick failed', message: String(e) })
+    }
   }
 
   const handleMultiRevert = async () => {
@@ -1262,11 +1263,12 @@ export function HistoryPanel({ repoPath }: HistoryPanelProps) {
     })
     if (!ok) return
     try {
-      for (const n of sorted)
-        await opRun(`Reverting ${n.commit.hash.slice(0, 7)}…`, () => ipc.gitRevert(repoPath, n.commit.hash, false))
+      await opRun(`Reverting ${sorted.length} commits…`, () => ipc.gitRevert(repoPath, sorted.map(n => n.commit.hash), false))
       bumpSyncTick()
       loadHistoryRef.current(limitRef.current)
-    } catch (e) { await dialog.alert({ title: 'Revert failed', message: String(e) }) }
+    } catch (e) {
+      if (!await routePausedOperation(repoPath)) await dialog.alert({ title: 'Revert failed', message: String(e) })
+    }
   }
 
   const handleMultiStageChanges = async () => {

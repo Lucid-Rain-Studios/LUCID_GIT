@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CHANNELS } from './ipc/channels'
 import type { RecoveryGitTask } from './indexRecoveryTypes'
-import type { BlueprintRequest, LevelRequest } from './blueprintTypes'
+import type { BlueprintRequest, LevelMaterialsRequest, LevelRequest } from './blueprintTypes'
 
 const api = {
   openMergeWindow: (context: import('./mergeWindowTypes').MergeWindowContext): Promise<void> =>
@@ -38,6 +38,8 @@ const api = {
   blueprintCancel: (requestId: string) => ipcRenderer.invoke(CHANNELS.BLUEPRINT_CANCEL, requestId),
   blueprintStamp: (repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => ipcRenderer.invoke(CHANNELS.BLUEPRINT_STAMP, repoPath, request),
   levelOverview: (repoPath: string, request: LevelRequest) => ipcRenderer.invoke(CHANNELS.LEVEL_OVERVIEW, repoPath, request),
+  levelMaterials: (repoPath: string, request: LevelMaterialsRequest) => ipcRenderer.invoke(CHANNELS.LEVEL_MATERIALS, repoPath, request),
+  levelShapes: (repoPath: string, filePath: string, packages: string[], limits: number[]) => ipcRenderer.invoke(CHANNELS.LEVEL_SHAPES, repoPath, filePath, packages, limits),
   meshMaterials: (repoPath: string, filePath: string, packages: string[], size?: number) => ipcRenderer.invoke(CHANNELS.MESH_MATERIALS, repoPath, filePath, packages, size),
   nativeSceneRead: (key: string) => ipcRenderer.invoke(CHANNELS.NATIVE_SCENE_READ, key),
   diagnoseIndex: (repoPath: string) => ipcRenderer.invoke(CHANNELS.GIT_INDEX_DIAGNOSE, repoPath),
@@ -372,16 +374,16 @@ const api = {
   // ── Git Tools ─────────────────────────────────────────────────────────────
   gitRestoreFile: (repoPath: string, filePath: string, fromHash: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_RESTORE_FILE, repoPath, filePath, fromHash),
-  gitRevert: (repoPath: string, hash: string, noCommit: boolean) =>
-    ipcRenderer.invoke(CHANNELS.GIT_REVERT, repoPath, hash, noCommit),
-  gitCherryPick: (repoPath: string, hash: string, noCommit?: boolean) =>
-    ipcRenderer.invoke(CHANNELS.GIT_CHERRY_PICK, repoPath, hash, noCommit),
-  cherryPickInProgress: (repoPath: string, includeConflictDetails = true) =>
-    ipcRenderer.invoke(CHANNELS.GIT_CHERRY_PICK_IN_PROGRESS, repoPath, includeConflictDetails),
-  cherryPickContinue: (repoPath: string) =>
-    ipcRenderer.invoke(CHANNELS.GIT_CHERRY_PICK_CONTINUE, repoPath),
-  cherryPickAbort: (repoPath: string) =>
-    ipcRenderer.invoke(CHANNELS.GIT_CHERRY_PICK_ABORT, repoPath),
+  gitRevert: (repoPath: string, hashes: string | string[], noCommit: boolean) =>
+    ipcRenderer.invoke(CHANNELS.GIT_REVERT, repoPath, hashes, noCommit),
+  gitCherryPick: (repoPath: string, hashes: string | string[], noCommit?: boolean) =>
+    ipcRenderer.invoke(CHANNELS.GIT_CHERRY_PICK, repoPath, hashes, noCommit),
+  pausedOperation: (repoPath: string, includeConflictDetails = true) =>
+    ipcRenderer.invoke(CHANNELS.GIT_PAUSED_OPERATION, repoPath, includeConflictDetails),
+  pausedOperationContinue: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.GIT_PAUSED_CONTINUE, repoPath),
+  pausedOperationAbort: (repoPath: string) =>
+    ipcRenderer.invoke(CHANNELS.GIT_PAUSED_ABORT, repoPath),
   getIndexLockInfo: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.GIT_INDEX_LOCK_INFO, repoPath),
   removeIndexLock: (repoPath: string) =>

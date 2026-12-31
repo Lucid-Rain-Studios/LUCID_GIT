@@ -395,7 +395,7 @@ test('Materials shows saved base colors per placement and what a new material ch
   const plain = { schemaVersion: 1, actors: ['Wall', 'Floor'].map(id => ({ id, label: id })), skipped: {}, stats, meshes: [mesh] }
   const dressed = { ...plain, materials: ['/Game/M_Red', '/Game/M_Blue', '/Game/M_Lost'], meshes: [{ ...mesh, uvs: floats([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]).toString('base64'), slots: ints([1, 0]).toString('base64'), looks: [[0, 2], [1, 2]], look: ints([1, 0]).toString('base64'), lookBefore: ints([0, 0]).toString('base64') }] }
   const close = await review(page, tmpDir('lg-level-materials-'), { left: side('HEAD', 1), right: side('WORKING', 2) }, `log:async()=>[],logRendererEvent:async()=>{},levelOverview:async(repo,request)=>{window.levels.push(!!request.surfaces);if(window.broken)throw new Error('Disk is gone.');return request.surfaces?${JSON.stringify(dressed)}:${JSON.stringify(plain)}},
-    meshMaterials:async(repo,file,packages,size)=>{(window.asked??=[]).push([packages.length,size]);const flat=document.createElement('canvas');flat.width=flat.height=4;const pen=flat.getContext('2d');pen.fillStyle='#ff0000';pen.fillRect(0,0,4,4);return{schemaVersion:1,materials:[{package:'/Game/M_Red',texture:'/Game/T_Red'},{package:'/Game/M_Blue',color:[0,0,1]},{package:'/Game/M_Lost',reason:'Not in this project'}],textures:{'/Game/T_Red':{mime:'image/png',data:flat.toDataURL().split(',')[1]}}}}`)
+    levelMaterials:async(repo,request)=>{(window.asked??=[]).push([request.packages.length,request.detail,request.leftRef,request.rightRef]);const flat=document.createElement('canvas');flat.width=flat.height=4;const pen=flat.getContext('2d');pen.fillStyle='#ff0000';pen.fillRect(0,0,4,4);return{schemaVersion:1,unread:0,materials:[{package:'/Game/M_Red',texture:'/Game/T_Red'},{package:'/Game/M_Blue',color:[0,0,1]},{package:'/Game/M_Lost',reason:'Not in this project'}],textures:{'/Game/T_Red':{mime:'image/png',data:flat.toDataURL().split(',')[1]}}}}`)
   try {
     const canvas = page.locator('.uar-level canvas'), toggle = page.getByRole('button', { name: 'Materials', exact: true }), view = page.locator('.uar-level'); await expect(canvas).toBeVisible()
     await page.addStyleTag({ content: '.uar-level-help,.uar-level-note{visibility:hidden}.uar-level canvas{outline:none!important}' })
@@ -413,7 +413,7 @@ test('Materials shows saved base colors per placement and what a new material ch
     await page.evaluate(() => { window.broken = true }); await toggle.click(); await expect(view).toContainText('Materials could not be read: Disk is gone.'); await expect(toggle).toHaveAttribute('aria-pressed', 'false'); await expect(canvas).toBeVisible()
     await page.evaluate(() => { window.broken = false }); await toggle.click(); await expect(canvas).toHaveAttribute('data-textures', '1')
     await expect(view).toContainText('1 changed.'); await expect(view).toContainText('1 without a readable color stays gray.')
-    expect(await page.evaluate(() => window.asked)).toEqual([[3, 256]])
+    expect(await page.evaluate(() => window.asked)).toEqual([[3, false, 'HEAD', 'WORKING']])
     // After: the floor is red and the repainted wall carries the change color. Before: both are red.
     const rows = page.getByRole('complementary', { name: 'Meshes in this level' }).getByRole('button')
     await expect.poll(hues).toBe('orange,red')

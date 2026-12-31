@@ -65,7 +65,7 @@ async function reviewServer(background = false) {
         return [
         {number:20,title:'Better Hand Motions',headBranch:'dev_Jake',baseBranch:'main',headSha:'a'.repeat(40),baseSha:'b'.repeat(40),author:'jacoblauriecontact-debug',updatedAt:new Date().toISOString()},
         {number:767,title:'Move FMOD events',headBranch:'dev_AudioTeam',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'b'.repeat(40),author:'AudioTeam',updatedAt:new Date().toISOString()},
-        ];
+        ].map(pr=>params.has('fork')?{...pr,headRepo:'someone/repo',fromFork:true}:pr);
       },
       pull:async()=>{window.calls.push(['pull'])},
       fetch:async()=>{window.fetchCount++;if(delayed&&window.fetchCount===2)return new Promise((resolve,reject)=>{window.finishFetch=resolve;window.failFetch=()=>reject(Error('fetch offline'))})},
@@ -335,6 +335,21 @@ test('Overview retries a failed PR list and opens the selected review', async ({
     const review = page.getByRole('dialog', { name: 'Review pull request' })
     await expect(review.getByRole('heading', { name: 'Move FMOD events' })).toBeVisible()
     await expect(review.getByRole('button', { name: 'Merge PR', exact: true })).toBeEnabled()
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('a PR from a fork can only be closed', async ({ page }) => {
+  const { server, url } = await reviewServer(true)
+  try {
+    await page.goto(url + '?delayed&fork')
+    await expect(page.getByText('FORK', { exact: true })).toHaveCount(2)
+    await resolveButton(page, 'Better Hand Motions').click()
+    const review = page.getByRole('dialog', { name: 'Review pull request' })
+    await expect(review).toContainText('comes from another repository (someone/repo)')
+    await expect(review.getByRole('button', { name: 'Merge PR' })).toHaveCount(0)
+    await expect(review.getByLabel('Pull request actions')).toHaveCount(0)
+    await review.getByRole('button', { name: 'Close PR', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => window.calls.map(call => call[0]).filter(name => /PR$/.test(name)))).toEqual(['closePR'])
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
 })
 

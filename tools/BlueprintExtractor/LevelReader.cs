@@ -11,11 +11,11 @@ using UAssetAPI.UnrealTypes;
 
 /// <summary>
 /// A simplified level: where every saved static mesh stands, with rough shapes.
-/// No lighting, landscape or generated content. Bounded by time, actors and triangles.
+/// No lighting, painted landscape layers or generated content. Bounded by time, actors and triangles.
 /// </summary>
 static class LevelReader
 {
-    const int MaxPlacements = 60_000, MeshTriangles = 1_500, MaxTriangles = 6_000_000;
+    const int MaxPlacements = 60_000, MeshTriangles = 1_500, MaxTriangles = 6_000_000, FoliageTriangles = 1_500_000, LandscapeTriangles = 250_000;
     static readonly ParallelOptions Workers = new() { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 8) };
 
     sealed class Component
@@ -26,7 +26,12 @@ static class LevelReader
         public List<Matrix4x4> Instances = [];
         /// <summary>Materials that replace those of the mesh, by slot. An empty entry keeps the mesh's own.</summary>
         public string?[]? Materials;
+        /// <summary>What a viewer can leave out: "foliage", "landscape" or "lights". Empty for ordinary meshes.</summary>
+        public string Layer = "";
+        /// <summary>Height samples of one landscape section, saved with its collision.</summary>
+        public Heights? Ground;
     }
+    sealed record Heights(ushort[] Values, int Side, float Spacing);
     sealed record Template(Dictionary<string, Component> Components, string? Parent);
 
     /// <summary>What one revision saved: components by "Actor.Component", and actor labels.</summary>
@@ -70,9 +75,9 @@ static class LevelReader
         {
             try
             {
-                var asset = MeshReader.Open(file);
+                var asset = MeshReader.Open(file, out var bytes);
                 // Both revisions hold the same component objects when they share a file.
-                Collect(asset, (sides & After) != 0 ? after : before, (sides & After) != 0 && (sides & Before) != 0 ? before : null);
+                Collect(asset, bytes, (sides & After) != 0 ? after : before, (sides & After) != 0 && (sides & Before) != 0 ? before : null);
                 Interlocked.Increment(ref read);
             }
             catch (Exception) { Interlocked.Increment(ref failed); }
@@ -116,18 +121,23 @@ static class LevelReader
             if (now != null) yield return new(key, now, After);
             if (was != null) yield return new(key, was, Before);
         }
-        var groups = after.Components.Keys.Concat(before.Components.Keys.Where(key => !after.Components.ContainsKey(key))).SelectMany(Split).GroupBy(entry => entry.Mesh).ToArray();
-        var shapes = new ConcurrentDictionary<string, (MeshReader.Mesh Mesh, bool Exact, List<(string Name, string Imported, string? Package)> Slots)>();
+        var groups = after.Components.Keys.Concat(before.Components.Keys.Where(key => !after.Components.ContainsKey(key))).SelectMany(Split).GroupBy(entry => (entry.Mesh, Layer: Of(entry).Layer)).ToArray();
+        var shapes = new ConcurrentDictionary<(string, string), (MeshReader.Mesh Mesh, bool Exact, List<(string Name, string Imported, string? Package)> Slots)>();
         // Every placement should appear: crowded levels get rougher shapes, rare meshes keep detail.
-        int Uses(IEnumerable<Placed> group) => group.Sum(entry => ((entry.Sides & After) != 0 ? after : before).Components[entry.Key] is var component && component.Type.Contains("Instanced") ? component.Instances.Count : 1);
-        var total = Math.Max(1, groups.Sum(Uses));
-        int Detail(int uses) => Math.Clamp(Math.Max(MaxTriangles / total, MaxTriangles / 100 / Math.Max(1, uses)), 60, MeshTriangles);
+        Component Of(Placed entry) => ((entry.Sides & After) != 0 ? after : before).Components[entry.Key];
+        int Uses(IEnumerable<Placed> group) => group.Sum(entry => Of(entry) is var component && component.Type.Contains("Instanced") ? component.Instances.Count : 1);
+        // Foliage has its own share, so a meadow does not make the buildings rougher.
+        int total = Math.Max(1, groups.Where(group => group.Key.Layer != "foliage").Sum(Uses)), plants = Math.Max(1, groups.Where(group => group.Key.Layer == "foliage").Sum(Uses));
+        int Detail(int uses, bool foliage) { var (budget, all) = foliage ? (FoliageTriangles, plants) : (MaxTriangles, total); return Math.Clamp(Math.Max(budget / all, budget / 100 / Math.Max(1, uses)), foliage ? 24 : 60, MeshTriangles); }
+        var sections = Math.Max(1, groups.Count(group => group.Key.Layer == "landscape"));
         // Read the most used shapes first in case time runs out.
         Parallel.ForEach(Partitioner.Create(groups.OrderByDescending(group => group.Count()).ToArray(), true), Workers, group =>
         {
+            if (group.Key.Layer == "lights") { shapes[group.Key] = (Bulb, true, []); return; }
+            if (Of(group.First()).Ground is { } ground) { shapes[group.Key] = (Terrain(ground, LandscapeTriangles / sections), true, []); return; }
             MeshReader.Mesh? mesh = null; List<(string Name, string Imported, string? Package)> slots = [];
-            try { if (!Late() && Locate(group.Key) is { } file) {
-                mesh = MeshReader.Read(file, Detail(Uses(group)), true, surfaces).FirstOrDefault();
+            try { if (!Late() && Locate(group.Key.Mesh) is { } file) {
+                mesh = MeshReader.Read(file, Detail(Uses(group), group.Key.Layer == "foliage"), true, surfaces).FirstOrDefault();
                 if (surfaces && mesh?.Uvs != null) slots = MaterialReader.Slots(file);
             } }
             catch (Exception) { }
@@ -138,7 +148,8 @@ static class LevelReader
         var packages = new List<string>(); var packageIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int Material(string? package) { if (package == null) return -1; if (!packageIds.TryGetValue(package, out var id)) { packageIds[package] = id = packages.Count; packages.Add(package); } return id; }
         int placements = 0, unknown = 0, omitted = 0; long triangles = 0;
-        foreach (var group in groups.OrderByDescending(group => group.Count()))
+        // Foliage comes last: it can fill the whole placement budget on its own.
+        foreach (var group in groups.OrderBy(group => group.Key.Layer == "foliage").ThenByDescending(group => group.Count()))
         {
             var (mesh, exact, slots) = shapes[group.Key];
             // Each distinct set of materials is a look; a placement can change its look without moving.
@@ -175,7 +186,7 @@ static class LevelReader
             }
             if (owners.Count == 0) continue;
             var json = mesh.ToJson();
-            json["name"] = group.Key; json["exact"] = exact; json["matrices"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(matrices.ToArray())); json["actors"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(owners.ToArray()));
+            json["name"] = group.Key.Mesh; if (group.Key.Layer != "") json["layer"] = group.Key.Layer; json["exact"] = exact; json["matrices"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(matrices.ToArray())); json["actors"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(owners.ToArray()));
             if (earlier != null && revisions.Any(value => value != (Before | After))) json["sides"] = Convert.ToBase64String(revisions.ToArray());
             if (slots.Count > 0)
             {
@@ -196,6 +207,41 @@ static class LevelReader
     static readonly MeshReader.Mesh Cube = new([-50, -50, -50, 50, -50, -50, 50, 50, -50, -50, 50, -50, -50, -50, 50, 50, -50, 50, 50, 50, 50, -50, 50, 50],
         [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]);
 
+    /// <summary>A small marker where a light stands.</summary>
+    static readonly MeshReader.Mesh Bulb = new([30, 0, 0, -30, 0, 0, 0, 30, 0, 0, -30, 0, 0, 0, 30, 0, 0, -30], [0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5]);
+
+    /// <summary>A landscape section from its saved heights, with fewer samples when there are many sections.</summary>
+    static MeshReader.Mesh Terrain(Heights ground, int maxTriangles)
+    {
+        int last = ground.Side - 1, cells = Math.Clamp((int)Math.Sqrt(maxTriangles / 2d), 4, Math.Min(last, 128));
+        var positions = new float[(cells + 1) * (cells + 1) * 3]; var indices = new int[cells * cells * 6]; var at = 0;
+        for (var y = 0; y <= cells; y++) for (var x = 0; x <= cells; x++)
+        {
+            int column = x * last / cells, row = y * last / cells, vertex = (y * (cells + 1) + x) * 3;
+            positions[vertex] = column * ground.Spacing; positions[vertex + 1] = row * ground.Spacing; positions[vertex + 2] = (ground.Values[row * ground.Side + column] - 32768) / 128f;
+            if (x == cells || y == cells) continue;
+            int corner = vertex / 3, below = corner + cells + 1;
+            foreach (var index in (int[])[corner, corner + 1, below + 1, corner, below + 1, below]) indices[at++] = index;
+        }
+        return new(positions, indices, last * last * 2 > cells * cells * 2 ? last * last * 2 : 0);
+    }
+
+    /// <summary>Heights of a section: a counted block of 16-bit samples in the bulk data that follows the objects of a package.</summary>
+    static Heights? Ground(UAsset asset, byte[] bytes, NormalExport export)
+    {
+        if (export["CollisionSizeQuads"] is not IntPropertyData { Value: > 0 and <= 1024 and var quads } || export.Extras is not { } tail) return null;
+        var side = quads + 1; var spacing = (export["CollisionScale"] as FloatPropertyData)?.Value is > 0 and var scale ? scale : 1;
+        for (var at = 0; at + 20 <= Math.Min(tail.Length, 64); at += 4)
+        {
+            int count = BitConverter.ToInt32(tail, at + 4), size = BitConverter.ToInt32(tail, at + 8);
+            if (count != side * side || size != count * 2) continue;
+            var start = asset.BulkDataStart() + BitConverter.ToInt64(tail, at + 12);
+            if (start <= 0 || start + size > bytes.Length) return null;
+            return new(MemoryMarshal.Cast<byte, ushort>(bytes.AsSpan((int)start, size)).ToArray(), side, spacing);
+        }
+        return null;
+    }
+
     static void Fill(Component target, Component from)
     {
         target.Mesh ??= from.Mesh; target.Location ??= from.Location; target.Rotation ??= from.Rotation; target.Scale ??= from.Scale; target.Materials ??= from.Materials;
@@ -213,7 +259,7 @@ static class LevelReader
         return matrix;
     }
 
-    static void Collect(UAsset asset, Revision revision, Revision? other)
+    static void Collect(UAsset asset, byte[] bytes, Revision revision, Revision? other)
     {
         foreach (var export in asset.Exports.OfType<NormalExport>())
         {
@@ -223,11 +269,19 @@ static class LevelReader
             if (!path.Contains('.'))
             {
                 if (export["ActorLabel"] is StrPropertyData label && label.Value != null) { revision.Labels[path] = label.Value.ToString(); if (other != null) other.Labels[path] = label.Value.ToString(); }
-                if (type is "Landscape" or "LandscapeStreamingProxy" or "LevelInstance" or "PackedLevelActor" or "Brush" or "InstancedFoliageActor") revision.Skipped.AddOrUpdate(type, 1, (_, count) => count + 1);
+                if (type is "LevelInstance" or "PackedLevelActor" or "Brush") revision.Skipped.AddOrUpdate(type, 1, (_, count) => count + 1);
                 continue;
             }
             // Only direct components: anything deeper is a sub-object.
             if (path.Count(letter => letter == '.') != 1 || ReadComponent(asset, export, type) is not { } component) continue;
+            if (type == "LandscapeHeightfieldCollisionComponent")
+            {
+                // The name carries the heights, so a sculpted section counts as changed.
+                if ((component.Ground = Ground(asset, bytes, export)) is { } ground) { component.Layer = "landscape"; component.Mesh = "/Landscape/" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(MemoryMarshal.AsBytes<ushort>(ground.Values)), 0, 8) + "/Landscape section " + export.ObjectName.ToString().Split('_').Last(); }
+                else revision.Skipped.AddOrUpdate("Landscape", 1, (_, count) => count + 1);
+            }
+            else if (type.StartsWith("FoliageInstanced") || type.StartsWith("GrassInstanced")) component.Layer = "foliage";
+            else if (Lights.TryGetValue(type, out var light)) { component.Layer = "lights"; component.Mesh = "/Light/" + light; }
             component.Actor = path[..path.IndexOf('.')];
             component.Name = path[(path.IndexOf('.') + 1)..];
             var owner = export.OuterIndex.IsExport() ? export.OuterIndex.ToExport(asset) : null;
@@ -235,6 +289,8 @@ static class LevelReader
             revision.Components[path] = component; if (other != null) other.Components[path] = component;
         }
     }
+
+    static readonly Dictionary<string, string> Lights = new() { ["PointLightComponent"] = "Point light", ["SpotLightComponent"] = "Spot light", ["RectLightComponent"] = "Rect light", ["DirectionalLightComponent"] = "Directional light", ["SkyLightComponent"] = "Sky light" };
 
     static Component? ReadComponent(UAsset asset, NormalExport export, string type)
     {

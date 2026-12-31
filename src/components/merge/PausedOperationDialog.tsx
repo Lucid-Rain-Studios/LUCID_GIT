@@ -1,10 +1,11 @@
 import { useBackgroundRepoTask } from '@/lib/useBackgroundRepoTask'
 import { MergeProgressCard } from './MergeProgressCard'
 import React, { useEffect, useState } from 'react'
-import { ipc, backgroundTaskIpc, ConflictPreviewFile } from '@/ipc'
+import { ipc, backgroundTaskIpc, ConflictPreviewFile, PausedOperation } from '@/ipc'
 import { useRepoStore } from '@/stores/repoStore'
 import { useOperationStore } from '@/stores/operationStore'
 import { cn } from '@/lib/utils'
+import { PAUSED_OPERATION_NAME } from '@/lib/pausedOperation'
 import { FilePathText } from '@/components/ui/FilePathText'
 import { OFFSCREEN_ROW } from '@/lib/offscreen'
 import { ActionBtn } from '@/components/ui/ActionBtn'
@@ -19,12 +20,34 @@ function formatAge(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
-interface CherryPickConflictDialogProps {
+interface PausedOperationDialogProps {
   repoPath?: string
   onClose: () => void
-  onResolved: () => void
-  onAborted?: () => void
+  onResolved: (operation: string) => void
+  onAborted?: (operation: string) => void
 }
+
+interface Side { choice: 'ours' | 'theirs'; label: string; short: string; detail: string }
+
+/** Git's ours/theirs in words. The user's own work, or what the branch has now, comes first. */
+function sidesOf(operation: PausedOperation, label: string): Side[] {
+  const { kind, branch } = operation
+  if (kind === 'rebase') return [
+    { choice: 'theirs', label: 'Accept yours', short: 'Yours', detail: label },
+    { choice: 'ours', label: 'Accept incoming', short: 'Incoming', detail: 'Keep the updated base' },
+  ]
+  if (kind === 'revert') return [
+    { choice: 'ours', label: 'Keep current', short: 'Current', detail: `Keep ${branch}` },
+    { choice: 'theirs', label: 'Undo the commit', short: 'Undone', detail: `Version before ${label}` },
+  ]
+  return [
+    { choice: 'ours', label: 'Accept yours', short: 'Yours', detail: `Keep ${branch}` },
+    { choice: 'theirs', label: 'Accept incoming', short: 'Incoming', detail: label },
+  ]
+}
+const sideColor = (index: number) => index === 0 ? 'success' as const : 'accent' as const
+const SELECTED = { success: 'border-lg-success bg-lg-success/10', accent: 'border-lg-accent bg-lg-accent/10' }
+const TEXT = { success: 'text-lg-success', accent: 'text-lg-accent' }
 
 function timeAgo(iso: string): string {
   const diff = (Date.now() - new Date(iso).getTime()) / 1000
@@ -52,10 +75,12 @@ const TYPE_ICON: Record<ConflictPreviewFile['type'], string> = {
   'ue-asset': '🎮',
 }
 
-export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolved, onAborted }: CherryPickConflictDialogProps) {
+export function PausedOperationDialog({ repoPath: taskRepo, onClose, onResolved, onAborted }: PausedOperationDialogProps) {
   const repo = useRepoStore()
   const [repoPath] = useState(taskRepo ?? repo.repoPath)
-  const [currentBranch, setCurrentBranch] = useState(repo.currentBranch)
+  const [operation, setOperation] = useState<PausedOperation | null>(null)
+  // Bumped when Git stops again at a later commit of the same series.
+  const [round, setRound] = useState(0)
   const task = useBackgroundRepoTask(repoPath)
   const opRun = useOperationStore(s => s.run)
 
@@ -64,9 +89,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   const [lockInfo, setLockInfo] = useState<{ path: string; ageSeconds: number } | null>(null)
   const [lockFailureCount, setLockFailureCount] = useState(0)
   const [conflicts, setConflicts] = useState<ConflictPreviewFile[]>([])
-  const [sourceLabel, setSourceLabel] = useState<string>('')
   const [stale, setStale] = useState(false)
-  const [sourceHead, setSourceHead] = useState<string | null>(null)
   const working = task.running
   const [choices, setChoices] = useState<Record<string, 'ours' | 'theirs'>>({})
   const [showFiles, setShowFiles] = useState(false)
@@ -77,27 +100,31 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
     let active = true
     setLoading(true)
     setError(null)
-    Promise.all([ipc.cherryPickInProgress(repoPath), ipc.currentBranch(repoPath)])
-      .then(([state, branch]) => {
+    ipc.pausedOperation(repoPath)
+      .then(state => {
         if (!active) return
         if (!state) {
-          // No cherry-pick in progress — nothing to resolve, close.
+          // Nothing is paused any more, so there is nothing to resolve.
           onClose()
           return
         }
-        setCurrentBranch(branch)
+        setOperation(state)
         setConflicts(state.conflicts)
-        setSourceHead(state.cherryPickHead)
-        setSourceLabel(
-          state.sourceMessage
-            ? `${state.cherryPickHead.slice(0, 7)} — ${state.sourceMessage}`
-            : state.cherryPickHead.slice(0, 7),
-        )
+        setChoices({})
+        setDetailed(new Set())
       })
       .catch(e => { if (active) setError(String(e)) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [repoPath, onClose])
+  }, [repoPath, onClose, round])
+
+  const name = operation ? PAUSED_OPERATION_NAME[operation.kind] : 'Operation'
+  const verb = name.toLowerCase()
+  const currentBranch = operation?.branch ?? repo.currentBranch
+  const sourceLabel = !operation ? '' : operation.head
+    ? operation.head.slice(0, 7) + (operation.subject ? ` — ${operation.subject}` : '')
+    : 'the remaining commits'
+  const sides = operation ? sidesOf(operation, sourceLabel) : []
 
   const oursCount = conflicts.filter(c => choices[c.path] === 'ours').length
   const theirsCount = conflicts.filter(c => choices[c.path] === 'theirs').length
@@ -111,11 +138,12 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   const chooseAll = (choice: 'ours' | 'theirs') =>
     setChoices(Object.fromEntries(conflicts.map(c => [c.path, choice])))
 
-  const assertSameCherryPick = async (path: string) => {
-    const [state, branch] = await Promise.all([ipc.cherryPickInProgress(path, false), ipc.currentBranch(path)])
-    if (!state || state.cherryPickHead !== sourceHead || branch !== currentBranch) {
+  const assertSameOperation = async (path: string) => {
+    const state = await ipc.pausedOperation(path, false)
+    if (!operation || !state || state.kind !== operation.kind || state.head !== operation.head
+      || state.branch !== operation.branch || state.remaining !== operation.remaining) {
       setStale(true)
-      throw new Error('The cherry-pick changed. Close this review and reopen the current conflicts.')
+      throw new Error(`The ${verb} changed. Close this review and reopen the current conflicts.`)
     }
   }
 
@@ -143,11 +171,12 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
   }
 
   const finalize = async (retryIndex = false) => {
-    if (!repoPath || !sourceHead || stale || (conflicts.length > 0 && !allChoicesMade) ||
-      !task.begin('Completing cherry-pick…')) return
+    if (!repoPath || !operation || stale || (conflicts.length > 0 && !allChoicesMade) ||
+      !task.begin(`Completing ${verb}…`)) return
     setError(null)
+    let next: PausedOperation | null
     try {
-      await assertSameCherryPick(repoPath)
+      await assertSameOperation(repoPath)
       if (retryIndex) {
         const remaining = await ipc.getIndexLockInfo(repoPath)
         if (remaining) throw new Error('The index lock still exists. Its age cannot prove that its owner stopped. Close other Git clients and verify no Git writer is running before manually removing ' + remaining.path)
@@ -160,37 +189,45 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
         if (!choice) continue
         await runStep(`Resolving ${conflict.path}…`, () => backgroundTaskIpc.mergeResolveText(repoPath, conflict.path, choice))
       }
-      await runStep('Finalizing cherry-pick…', () => backgroundTaskIpc.cherryPickContinue(repoPath))
+      next = await runStep(`Finalizing ${verb}…`, () => backgroundTaskIpc.pausedOperationContinue(repoPath))
     } catch (e) {
       await handleFinalizeError(e)
       return
     }
     task.finish()
-    onResolved()
+    if (next) {
+      // The next commit of the series needs choices of its own.
+      setLoading(true)
+      setRound(value => value + 1)
+      task.setHidden(false)
+      return
+    }
+    onResolved(name)
     onClose()
   }
 
   const abort = async () => {
-    if (!repoPath || !sourceHead || stale || !task.begin('Aborting cherry-pick…')) return
+    if (!repoPath || !operation || stale || !task.begin(`Aborting ${verb}…`)) return
     setError(null)
     try {
-      await assertSameCherryPick(repoPath)
-      await runStep('Aborting cherry-pick…', () => backgroundTaskIpc.cherryPickAbort(repoPath))
+      await assertSameOperation(repoPath)
+      await runStep(`Aborting ${verb}…`, () => backgroundTaskIpc.pausedOperationAbort(repoPath))
     } catch (e) {
       await handleFinalizeError(e)
       return
     }
     task.finish()
-    onAborted?.()
+    onAborted?.(name)
     onClose()
   }
 
   const canHide = working || !!task.failure
-  const overlayDismiss = useDialogOverlayDismiss(() => task.setHidden(true), canHide, 'Cherry-pick conflict', !task.hidden)
+  const finishLabel = operation?.remaining ? `Continue ${verb}` : `Complete ${verb}`
+  const overlayDismiss = useDialogOverlayDismiss(() => task.setHidden(true), canHide, `${name} conflict`, !task.hidden)
 
   return <>
     {task.hidden && (working || task.failure) && <MergeProgressCard
-      label="Cherry-pick progress" stage={working ? task.stage : 'Cherry-pick needs attention'}
+      label={`${name} progress`} stage={working ? task.stage : `${name} needs attention`}
       context={sourceLabel} error={task.failure} needsAttention={!!task.failure}
       onDetails={() => task.setHidden(false)}
       onDismiss={stale ? onClose : undefined}
@@ -205,19 +242,20 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
         <div className="flex items-center justify-between px-4 py-3 border-b border-lg-border shrink-0">
           <div>
             <div className="text-xs font-mono font-semibold text-lg-text-primary">
-              Cherry-pick conflict
+              {name} {conflicts.length || loading ? 'conflict' : 'paused'}
+              {!!operation?.remaining && <span className="font-normal text-lg-text-secondary"> · {operation.remaining} more commit{operation.remaining === 1 ? '' : 's'} after this one</span>}
             </div>
             <div className="text-[10px] font-mono text-lg-text-secondary mt-0.5 truncate max-w-[520px]" title={sourceLabel}>
-              <span className="text-lg-accent">{sourceLabel || 'cherry-pick'}</span>
+              <span className="text-lg-accent">{sourceLabel || 'Loading…'}</span>
               {' → '}
               <span className="text-lg-success">{currentBranch}</span>
             </div>
           </div>
           <button
-            onClick={() => stale ? onClose() : canHide ? task.setHidden(true) : void abort()}
-            disabled={!canHide && !stale && (task.blocked || !sourceHead)}
+            onClick={() => stale || !canHide ? onClose() : task.setHidden(true)}
             className="text-lg-text-secondary hover:text-lg-text-primary text-lg font-mono leading-none"
-            title={stale ? 'Close review' : canHide ? 'Hide progress' : 'Abort cherry-pick'}
+            aria-label={stale || !canHide ? 'Close' : 'Hide progress'}
+            title={stale ? 'Close review' : canHide ? 'Hide progress' : 'Resolve later from Changes'}
           >
             ×
           </button>
@@ -277,7 +315,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
               <div className="text-lg-success text-2xl">✓</div>
               <div className="text-xs font-mono text-lg-text-primary font-semibold">No remaining conflicts</div>
               <div className="text-[10px] font-mono text-lg-text-secondary">
-                Click "Complete cherry-pick" to finalize.
+                Click "{finishLabel}" to {operation?.remaining ? 'apply the remaining commits' : 'finalize'}.
               </div>
             </div>
           )}
@@ -286,16 +324,13 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
             <div>
               <div className="px-4 py-2 border-b border-lg-border bg-lg-bg-secondary">
                 <span className="text-[10px] font-mono text-lg-warning">
-                  ⚠ {conflicts.length} file{conflicts.length !== 1 ? 's' : ''} need resolution
+                  ⚠ {conflicts.length} file{conflicts.length !== 1 ? 's' : ''} need{conflicts.length === 1 ? 's' : ''} resolution
                 </span>
               </div>
               <div className="px-4 py-3 border-b border-lg-border">
                 <div className="grid grid-cols-2 gap-2" role="group" aria-label="Resolve all files">
-                  {([
-                    { choice: 'ours', label: 'Accept yours', detail: `Keep ${currentBranch}`, count: oursCount },
-                    { choice: 'theirs', label: 'Accept incoming', detail: sourceLabel, count: theirsCount },
-                  ] as const).map(({ choice, label, detail, count }) => {
-                    const selected = count === conflicts.length
+                  {sides.map(({ choice, label, detail }, index) => {
+                    const selected = (choice === 'ours' ? oursCount : theirsCount) === conflicts.length
                     return (
                       <button
                         key={choice}
@@ -306,13 +341,11 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                         className={cn(
                           'min-w-0 rounded px-3 py-2 text-left font-mono border transition-colors disabled:opacity-40',
                           selected
-                            ? choice === 'ours'
-                              ? 'border-lg-success bg-lg-success/10'
-                              : 'border-lg-accent bg-lg-accent/10'
+                            ? SELECTED[sideColor(index)]
                             : 'border-lg-border bg-lg-bg-secondary hover:border-lg-accent/60'
                         )}
                       >
-                        <div className={cn('text-xs font-semibold', choice === 'ours' ? 'text-lg-success' : 'text-lg-accent')}>
+                        <div className={cn('text-xs font-semibold', TEXT[sideColor(index)])}>
                           {label}
                         </div>
                         <div className="text-[10px] text-lg-text-secondary truncate mt-0.5" title={detail}>{detail}</div>
@@ -322,7 +355,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                 </div>
                 {oursCount === conflicts.length && (
                   <div className="text-[10px] font-mono text-lg-text-secondary mt-2">
-                    If this leaves no changes to commit, the cherry-pick is skipped.
+                    If this leaves no changes to commit, {operation?.remaining || operation?.kind === 'rebase' ? 'this commit' : `the ${verb}`} is skipped.
                   </div>
                 )}
               </div>
@@ -335,7 +368,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                 <span aria-hidden="true" className="text-lg-text-secondary">{showFiles ? '▾' : '▸'}</span>
                 <span className="flex-1">Choose file by file</span>
                 {chosenCount > 0 && (
-                  <span className="text-[10px] text-lg-text-secondary">{oursCount} yours · {theirsCount} incoming</span>
+                  <span className="text-[10px] text-lg-text-secondary">{sides.map(side => `${side.choice === 'ours' ? oursCount : theirsCount} ${side.short.toLowerCase()}`).join(' · ')}</span>
                 )}
               </button>
               {showFiles && conflicts.map(file => (
@@ -363,10 +396,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                     )}>
                       {CONFLICT_LABEL[file.conflictType]}
                     </span>
-                    {([
-                      { choice: 'ours', label: 'Yours', title: `Keep ${currentBranch}` },
-                      { choice: 'theirs', label: 'Incoming', title: 'Keep cherry-picked' },
-                    ] as const).map(({ choice, label, title }) => (
+                    {sides.map(({ choice, short: label, detail: title }, index) => (
                       <button
                         key={choice}
                         type="button"
@@ -378,9 +408,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                         className={cn(
                           'shrink-0 px-2 h-6 text-[10px] font-mono border rounded transition-colors disabled:opacity-40',
                           choices[file.path] === choice
-                            ? choice === 'ours'
-                              ? 'border-lg-success text-lg-success bg-lg-success/10'
-                              : 'border-lg-accent text-lg-accent bg-lg-accent/10'
+                            ? cn(SELECTED[sideColor(index)], TEXT[sideColor(index)])
                             : 'border-lg-border text-lg-text-secondary hover:border-lg-accent/60'
                         )}
                       >
@@ -392,10 +420,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                   {/* Contributor comparison (click a side to preselect resolution) */}
                   {detailed.has(file.path) && <div className="grid grid-cols-2 gap-2 mt-1.5 mb-1">
                     <div className="col-span-2 text-[10px] font-mono text-lg-text-secondary [overflow-wrap:anywhere]">{file.path}</div>
-                    {([
-                      { label: 'Yours', info: file.ours, choice: 'ours' as const },
-                      { label: 'Incoming', info: file.theirs, choice: 'theirs' as const },
-                    ] as const).map(({ label, info, choice }) => (
+                    {sides.map(({ short: label, choice }, index) => ({ label, choice, index, info: file[choice] })).map(({ label, info, choice, index }) => (
                       <button
                         key={label}
                         type="button"
@@ -404,9 +429,7 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
                         className={cn(
                           'bg-lg-bg-secondary rounded px-2 py-1.5 space-y-0.5 text-left border transition-colors',
                           choices[file.path] === choice
-                            ? choice === 'ours'
-                              ? 'border-lg-success bg-lg-success/10'
-                              : 'border-lg-accent bg-lg-accent/10'
+                            ? SELECTED[sideColor(index)]
                             : 'border-lg-border hover:border-lg-accent/60'
                         )}
                         title={`Use ${label.toLowerCase()} version for ${file.path}`}
@@ -439,16 +462,17 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
             {conflicts.length > 0 ? (
               <div className="text-[10px] font-mono text-lg-text-secondary">
                 {allChoicesMade
-                  ? 'All conflicts have a choice — complete the cherry-pick to commit.'
+                  ? `All conflicts have a choice — ${operation?.remaining ? 'continue to apply the remaining commits' : `complete the ${verb} to commit`}.`
                   : chosenCount > 0
                     ? `Pick a side for each file (${chosenCount}/${conflicts.length} chosen).`
-                    : 'Accept yours or incoming, or choose file by file.'}
+                    : 'Accept one side for every file, or choose file by file.'}
               </div>
             ) : <div />}
             <div className="flex gap-2 shrink-0">
               <ActionBtn
                 onClick={abort}
-                disabled={task.blocked || stale || !sourceHead}
+                disabled={task.blocked || stale || !operation}
+                title={operation?.kind === 'rebase' || operation?.remaining ? 'Cancel every commit of this operation and return to where it started' : undefined}
                 color="#e84545"
                 size="sm"
                 style={{ height: 28, paddingLeft: 12, paddingRight: 12, fontSize: 11, fontFamily: 'var(--lg-font-mono)' }}
@@ -457,11 +481,11 @@ export function CherryPickConflictDialog({ repoPath: taskRepo, onClose, onResolv
               </ActionBtn>
               <button
                 onClick={() => finalize()}
-                disabled={task.blocked || stale || !sourceHead || (conflicts.length > 0 && !allChoicesMade)}
+                disabled={task.blocked || stale || !operation || (conflicts.length > 0 && !allChoicesMade)}
                 className="px-3 h-7 rounded text-[11px] font-mono bg-lg-success/20 border border-lg-success/60 text-lg-success hover:bg-lg-success/30 transition-colors disabled:opacity-40"
                 title={conflicts.length > 0 && !allChoicesMade ? 'Accept one side, or pick a side for every conflicted file first' : undefined}
               >
-                {working ? 'Completing…' : 'Complete cherry-pick'}
+                {working ? 'Completing…' : finishLabel}
               </button>
             </div>
           </div>

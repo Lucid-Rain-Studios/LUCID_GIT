@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { app } from 'electron'
-import type { LevelOverview, MeshMaterials, NativeMeshGeometry } from '../blueprintTypes'
+import type { LevelOverview, LevelShapes, MeshMaterials, NativeMeshGeometry, SurfaceMaterial } from '../blueprintTypes'
 import { BlueprintReaderWorker } from './BlueprintReaderWorker'
 import { ueHeadlessService } from './UEHeadlessService'
 
@@ -12,6 +12,10 @@ const MAX_ACTOR_FILES = 20_000
 
 /** An actor package that differs between the compared revisions: its repository paths and captured copies. */
 export interface LevelActorChange { paths: string[]; before?: string; after?: string }
+/** Textures in `held` are not sent again. `files` lists what each material was read from; `replacements` reads other files in place of those, or none for null. */
+export interface MaterialOptions { detail?: boolean; held?: string[]; files?: boolean; replacements?: Record<string, string | null> }
+export type ReadMaterial = SurfaceMaterial & { files?: string[]; digest?: string }
+const validPackages = (packages: unknown, limit: number): packages is string[] => Array.isArray(packages) && packages.length > 0 && packages.length <= limit && packages.every(item => typeof item === 'string' && item.length <= 1024 && /^\/[^/]/.test(item) && !item.split('/').includes('..'))
 interface ReaderMesh { vertexCount: number; triangleCount: number; simplified: boolean; sourceTriangles: number; positions: string; indices: string; uvs?: string; slots?: string }
 
 /**
@@ -73,15 +77,34 @@ export class FastGeometryService {
   }
 
   /** Base color of materials on disk now, for a mesh stored anywhere in the same project. */
-  async materials(repo: string, file: string, packages: string[], size?: number): Promise<MeshMaterials> {
-    const mesh = file.replace(/\\/g, '/'), project = /^((?:.*?\/)?)(?:Content|Plugins)\//i.exec(mesh)
-    if (!project || mesh.split('/').includes('..')) throw new Error('Materials need a mesh inside an Unreal project.')
-    if (!Array.isArray(packages) || !packages.length || packages.length > 64 || packages.some(item => typeof item !== 'string' || item.length > 1024 || !/^\/[^/]/.test(item) || item.split('/').includes('..'))) throw new Error('Invalid material list.')
+  async materials(repo: string, file: string, packages: string[], size?: number, options: MaterialOptions = {}): Promise<Omit<MeshMaterials, 'materials'> & { materials: ReadMaterial[] }> {
+    const root = this.content(repo, file, 'Materials need a mesh inside an Unreal project.')
+    if (!validPackages(packages, 64)) throw new Error('Invalid material list.')
     if (size !== undefined && (!Number.isInteger(size) || size < 64 || size > 1024)) throw new Error('Invalid texture size.')
     const found = await this.library('')
     if (!found) throw new Error('Materials need an installed Unreal Engine 5 to unpack texture data.')
-    const root = path.join(repo, project[1], 'Content')
-    return this.run<MeshMaterials>({ geometry: 'materials', library: found.library, packages, mounts: await this.mounts(root, found.engine), size: size ?? (packages.length > 6 ? 512 : 1024) }, root)
+    const { detail, files, replacements, held } = options, directory = replacements && await fs.mkdtemp(path.join(os.tmpdir(), 'lucid-git-materials-'))
+    try {
+      const list = directory && path.join(directory, 'replacements.json')
+      if (list) await fs.writeFile(list, JSON.stringify(replacements))
+      return await this.run({ geometry: 'materials', library: found.library, packages, mounts: await this.mounts(root, found.engine), size: size ?? (packages.length > 6 ? 512 : 1024), ...(detail ? { detail } : {}), ...(files ? { files } : {}), ...(held?.length ? { held } : {}), ...(list ? { replacements: list } : {}) }, root)
+    } finally { if (directory) await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
+  }
+
+  /** Closer shapes of meshes on disk now, each up to its own number of triangles. */
+  async shapes(repo: string, file: string, packages: string[], limits: number[]): Promise<LevelShapes> {
+    const root = this.content(repo, file, 'Shapes need a level inside an Unreal project.')
+    if (!validPackages(packages, 32) || !Array.isArray(limits) || limits.length !== packages.length || limits.some(limit => !Number.isInteger(limit) || limit < 1)) throw new Error('Invalid mesh list.')
+    const found = await this.library('')
+    if (!found) throw new Error('Detailed shapes need an installed Unreal Engine 5 to unpack mesh data.')
+    return this.run<LevelShapes>({ geometry: 'shapes', library: found.library, packages, limits, mounts: await this.mounts(root, found.engine) }, root)
+  }
+
+  /** Content folder of the project a file belongs to. */
+  private content(repo: string, file: string, problem: string) {
+    const name = String(file).replace(/\\/g, '/'), project = /^((?:.*?\/)?)(?:Content|Plugins)\//i.exec(name)
+    if (!project || name.split('/').includes('..')) throw new Error(problem)
+    return path.join(repo, project[1], 'Content')
   }
 
   /** Folders behind /Game, /Engine and each project plugin. */

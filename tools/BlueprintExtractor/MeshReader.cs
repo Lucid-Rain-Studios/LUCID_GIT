@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -68,15 +69,77 @@ static class MeshReader
         return new JObject { ["lods"] = new JArray(lods), ["materials"] = new JArray(slots.Select(slot => new JObject { ["name"] = slot.Name, ["package"] = slot.Package })) };
     }
 
+    /// <summary>
+    /// The first source LOD of several meshes, each with its own triangle limit, for a closer look at a level.
+    /// Meshes that no longer fit the reply are left out; a viewer keeps the rough shape it has.
+    /// </summary>
+    public static JObject Shapes(string[] packages, int[] limits, PackageFolders folders)
+    {
+        var found = new JObject?[packages.Length];
+        Parallel.For(0, packages.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 6) }, index =>
+        {
+            try
+            {
+                if (folders.Locate(packages[index]) is not { } file || Read(file, Math.Clamp(limits[index], 60, 60_000), true, true, .9).FirstOrDefault() is not { } mesh) return;
+                var json = mesh.ToJson(); json["normals"] = Convert.ToBase64String(MemoryMarshal.AsBytes<sbyte>(Normals(mesh)));
+                List<(string Name, string Imported, string? Package)> slots = [];
+                try { if (mesh.Uvs != null) slots = MaterialReader.Slots(file); } catch (Exception) { /* Shapes still work without materials. */ }
+                if (slots.Count > 0)
+                {
+                    json["uvs"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(mesh.Uvs!)); json["slots"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(TriangleSlots(mesh, slots)));
+                }
+                found[index] = json;
+            }
+            catch (Exception) { /* The rough shape stays. */ }
+        });
+        var meshes = new JObject(); long budget = 24 * 1024 * 1024;
+        for (var i = 0; i < packages.Length; i++)
+        {
+            if (found[i] is not { } json) continue;
+            long size = new[] { "positions", "indices", "normals", "uvs", "slots" }.Sum(name => json.Value<string>(name)?.Length ?? 0);
+            if (size > budget) continue;
+            budget -= size; meshes[packages[i]] = json;
+        }
+        return new JObject { ["schemaVersion"] = 1, ["meshes"] = meshes };
+    }
+
+    /// <summary>Three signed bytes per triangle corner, smoothed across edges flatter than 45 degrees.</summary>
+    static sbyte[] Normals(Mesh mesh)
+    {
+        var count = mesh.Indices.Length / 3; var faces = new Vector3[count]; var starts = new int[mesh.Positions.Length / 3 + 1];
+        Vector3 Point(int index) => new(mesh.Positions[index * 3], mesh.Positions[index * 3 + 1], mesh.Positions[index * 3 + 2]);
+        for (var face = 0; face < count; face++) { var a = Point(mesh.Indices[face * 3]); faces[face] = Vector3.Cross(Point(mesh.Indices[face * 3 + 1]) - a, Point(mesh.Indices[face * 3 + 2]) - a); }
+        foreach (var vertex in mesh.Indices) starts[vertex + 1]++;
+        for (var i = 1; i < starts.Length; i++) starts[i] += starts[i - 1];
+        var around = new int[mesh.Indices.Length]; var next = starts[..^1];
+        for (var corner = 0; corner < mesh.Indices.Length; corner++) around[next[mesh.Indices[corner]]++] = corner / 3;
+        var units = faces.Select(face => face.Length() is > 0 and var length ? face / length : Vector3.UnitZ).ToArray(); var result = new sbyte[mesh.Indices.Length * 3];
+        for (var corner = 0; corner < mesh.Indices.Length; corner++)
+        {
+            int from = starts[mesh.Indices[corner]], to = starts[mesh.Indices[corner] + 1]; var own = units[corner / 3]; var sum = Vector3.Zero;
+            // Fans with hundreds of faces keep their own flat normal: smoothing them costs more than it shows.
+            if (to - from <= 64) for (var i = from; i < to; i++) if (Vector3.Dot(own, units[around[i]]) >= .7f) sum += faces[around[i]];
+            var normal = sum.Length() is > 0 and var size ? sum / size : own;
+            result[corner * 3] = (sbyte)MathF.Round(normal.X * 127); result[corner * 3 + 1] = (sbyte)MathF.Round(normal.Y * 127); result[corner * 3 + 2] = (sbyte)MathF.Round(normal.Z * 127);
+        }
+        return result;
+    }
+
     /// <summary>Open a package that the Unreal editor may also have open.</summary>
-    public static UAsset Open(string file, CustomSerializationFlags also = CustomSerializationFlags.None)
+    public static UAsset Open(string file, CustomSerializationFlags also = CustomSerializationFlags.None) => Open(file, out _, also);
+    public static UAsset Open(string file, out byte[] bytes, CustomSerializationFlags also = CustomSerializationFlags.None)
     {
         if (new FileInfo(file).Length > MaxPayload) throw new InvalidDataException("Asset exceeds the 256 MB limit.");
         var asset = new UAsset(EngineVersion.UNKNOWN) { FilePath = file, CustomSerializationFlags = CustomSerializationFlags.SkipPreloadDependencyLoading | also };
-        using var reader = new AssetBinaryReader(new MemoryStream(Bytes(file)), asset);
+        using var reader = new AssetBinaryReader(new MemoryStream(bytes = Bytes(file)), asset);
         asset.Read(reader);
         return asset;
     }
+
+    static readonly FieldInfo? BulkStart = typeof(UAsset).GetField("BulkDataStartOffset", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+    /// <summary>Where the bulk data of an opened package begins, or 0 when unknown.</summary>
+    public static long BulkDataStart(this UAsset asset) => BulkStart?.GetValue(asset) is { } value ? Convert.ToInt64(value) : 0;
+
     /// <summary>Open a package and parse only the exports of some classes. Others stay raw: parsing them can take gigabytes of memory.</summary>
     public static UAsset Open(string file, Func<string, bool> wanted)
     {
@@ -144,14 +207,14 @@ static class MeshReader
     }
 
     /// <summary>Source meshes in saved order, normally one per source LOD.</summary>
-    public static List<Mesh> Read(string file, int maxTriangles = 0, bool firstOnly = false, bool surface = false)
+    public static List<Mesh> Read(string file, int maxTriangles = 0, bool firstOnly = false, bool surface = false, double step = 2 / 3d)
     {
         var result = new List<Mesh>();
         foreach (var payload in Payloads(file))
         {
             // Other editor payloads share the container; only mesh descriptions start with these tables.
             if (Parse(payload, surface) is not { } mesh) continue;
-            result.Add(maxTriangles > 0 && mesh.Indices.Length / 3 > maxTriangles ? Simplify(mesh, maxTriangles) : mesh);
+            result.Add(maxTriangles > 0 && mesh.Indices.Length / 3 > maxTriangles ? Simplify(mesh, maxTriangles, step) : mesh);
             if (firstOnly || result.Count >= 16) break;
         }
         return result;
@@ -335,11 +398,11 @@ static class MeshReader
     }
 
     /// <summary>Merge vertices on a grid: a rough shape, fast, for overviews only.</summary>
-    static Mesh Simplify(Mesh mesh, int maxTriangles)
+    static Mesh Simplify(Mesh mesh, int maxTriangles, double step)
     {
         var (min, max) = Bounds(mesh.Positions);
         var span = Math.Max(1e-3f, Math.Max(max[0] - min[0], Math.Max(max[1] - min[1], max[2] - min[2])));
-        for (var grid = Math.Clamp((int)Math.Sqrt(maxTriangles) * 2, 8, 512); ; grid = grid * 2 / 3)
+        for (var grid = Math.Clamp((int)Math.Sqrt(maxTriangles) * 2, 8, 512); ; grid = (int)(grid * step))
         {
             var cells = new Dictionary<(int, int, int), int>(); var positions = new List<float>(); var remap = new int[mesh.Positions.Length / 3];
             for (var i = 0; i < remap.Length; i++)

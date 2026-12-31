@@ -31,7 +31,7 @@
     "chokidar": "^3.6.0",
     "dugite": "^2.7.1",
     "electron-store": "^10.0.0",
-    "electron-updater": "^6.3.0",
+    "electron-updater": "^6.8.9",
     "keytar": "^7.9.0",
     "p-queue": "^8.0.1",
     "sharp": "^0.34.5"
