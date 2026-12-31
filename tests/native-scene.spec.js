@@ -159,6 +159,27 @@ test('native scene retries publish immutable payload handles and reject modified
   expect(fs.readdirSync(cache).some(file=>file.endsWith('.tmp'))).toBe(false);await expect(service.read('../file')).rejects.toThrow('expired')
  }finally{service.stop();ueHeadlessService.findEditorBinary=original.find;ueHeadlessService.runCommandlet=original.run}
 })
+test('scene capture reads the index and a commit of a project with more than 4 MB of package listings',async()=>{
+ const {BlueprintRevisionService}=require(path.join(DIST,'services/BlueprintRevisionService')),{nativeSceneService}=require(path.join(DIST,'services/NativeSceneService'))
+ const repo=tmpDir('lg-scene-large-'),file='Content/Texture.uasset',service=new BlueprintRevisionService(undefined,tmpDir('lg-scene-large-cache-'))
+ git(repo,'init','-q');git(repo,'config','user.name','Test');git(repo,'config','user.email','test@example.com')
+ fs.writeFileSync(path.join(repo,'Game.uproject'),JSON.stringify({FileVersion:3,EngineAssociation:'5.8'}));git(repo,'add','-A')
+ const blob=git(repo,'rev-parse',':Game.uproject').trim(),folder='Content/__ExternalActors__/Maps/'+'Large'.repeat(16)
+ const entries=[file,...Array.from({length:30000},(_,index)=>`${folder}/${String(index).padStart(6,'0')}.uasset`)].map(name=>`100644 ${blob}\t${name}\n`).join('')
+ expect(entries.length).toBeGreaterThan(4*1024*1024)
+ require('node:child_process').execFileSync('git',['update-index','--index-info'],{cwd:repo,input:entries});git(repo,'commit','-qm','large project')
+ const document={engineVersion:'5.8.4',assetClass:'/Script/Engine.Texture2D',assetReview:{packages:[],packageReferencesComplete:true,objects:[]}}
+ const sources=[],extract=nativeSceneService.extract
+ service.loadSide=async(_repo,requested,source)=>{sources.push(source);return{status:'ready',path:requested,documentKey:'a'.repeat(64),sourceBytes:16,document}}
+ nativeSceneService.extract=async(_root,_directory,snapshot)=>({status:'ready',packages:snapshot.packages,exportEngineVersion:snapshot.exportEngineVersion})
+ try{
+  for(const ref of ['INDEX',git(repo,'rev-parse','HEAD').trim()]){
+   const scene=await service.scene(repo,{status:'ready',ref,path:file,documentKey:'a'.repeat(64),document})
+   expect(scene.reason).toBeUndefined();expect(scene).toMatchObject({status:'ready',exportEngineVersion:'5.8'});expect(scene.packages).toHaveLength(1)
+  }
+  expect(sources).toEqual(['BLOB:'+blob,'BLOB:'+blob])
+ }finally{nativeSceneService.extract=extract}
+})
 test('dependency snapshots close package cycles, retain missing mounts and reject mutable changes',async()=>{
  const dir=tmpDir('lg-scene-closure-'),key='a'.repeat(64),rootSide={path:'Content/Root.uasset',documentKey:key,status:'ready'}
  const make=(file,packages)=>({status:'ready',path:file,documentKey:file===rootSide.path?key:'b'.repeat(64),sourceBytes:16,document:{assetClass:'/Script/Engine.StaticMesh',assetReview:{packages,packageReferencesComplete:true}}})

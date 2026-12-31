@@ -23,6 +23,8 @@ const EXTRACTOR_VERSION = '17-widget-event-graphs-arrays-v1-uassetapi-3228c1e8-u
 const READER_VERSION = 18
 const MAX_BYTES = 256 * 1024 * 1024
 const MAX_CACHE_BYTES = 256 * 1024 * 1024
+// One listing entry is about 160 bytes. A project with 64,000 One File Per Actor packages needs 10 MB.
+const MAX_SCENE_MANIFEST_BYTES = 64 * 1024 * 1024
 const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex')
 
 function validatePath(file: string) {
@@ -404,7 +406,7 @@ export class BlueprintRevisionService {
       const projectSpec = ':(glob)' + content.slice(0,-8).replace(/[[\]*?\\]/g,'\\$&') + '*.uproject'
       if (ref !== 'WORKING') await withRepoSlot(repo, 'read', async () => {
         const index = await execSafe(ref === 'INDEX' ? ['ls-files', '--stage', '-z', '--', ':(literal)' + content,projectSpec] : ['ls-tree','-r','-z',ref,'--',':(literal)' + content], repo)
-        if (index.exitCode !== 0 || Buffer.byteLength(index.stdout) > 4 * 1024 * 1024) throw new Error('Index scene manifest is unavailable or too large.')
+        if (index.exitCode !== 0 || Buffer.byteLength(index.stdout) > MAX_SCENE_MANIFEST_BYTES) throw new Error('Index scene manifest is unavailable or too large.')
         for (const entry of index.stdout.split('\0').filter(Boolean)) {
           const match = (ref === 'INDEX' ? /^\d+ ([a-f0-9]{40}) (\d)\t(.+)$/ : /^\d+ (blob) ([a-f0-9]{40})\t(.+)$/).exec(entry)
           if (!match || ref === 'INDEX' && match[2] !== '0') throw new Error('Resolve index conflicts before reconstructing this scene.')
