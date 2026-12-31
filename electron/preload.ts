@@ -300,6 +300,8 @@ const api = {
   // ── Unreal ────────────────────────────────────────────────────────────────
   ueDetect: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.UE_DETECT, repoPath),
+  ueOpenInEditor: (repoPath: string, filePath: string): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.UE_OPEN_IN_EDITOR, repoPath, filePath),
   ueSetupStatus: (repoPath: string) =>
     ipcRenderer.invoke(CHANNELS.UE_SETUP_STATUS, repoPath),
   ueTemplates: () =>

@@ -34,6 +34,7 @@ import { desktopNotificationService } from '../services/DesktopNotificationServi
 import { webhookService } from '../services/WebhookService'
 import { unrealService } from '../services/UnrealService'
 import { enginePluginService } from '../services/EnginePluginService'
+import { unrealEditorLinkService } from '../services/UnrealEditorLinkService'
 import type { EnginePluginProgress } from '../enginePluginTypes'
 import { hookService } from '../services/HookService'
 import { settingsService } from '../services/SettingsService'
@@ -1146,6 +1147,10 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
 
   handle(CHANNELS.UE_DETECT, (_event, repoPath: string) =>
     unrealService.detect(repoPath)
+  )
+
+  handle(CHANNELS.UE_OPEN_IN_EDITOR, (_event, repoPath: string, filePath: string) =>
+    unrealEditorLinkService.open(repoPath, filePath)
   )
 
   handle(CHANNELS.UE_SETUP_STATUS, (_event, repoPath: string) =>
