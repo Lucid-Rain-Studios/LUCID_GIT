@@ -36,6 +36,24 @@ if not defined VERSION (
 echo Building version: !VERSION!  ^(unchanged^)
 echo.
 
+:: -- Preflight: output file must be writable -----------------------------------
+:: Every build of a version overwrites the same .exe. If the previous one is
+:: still running, Windows keeps it locked and packaging fails at the very end
+:: with "Can't open output file", so check before spending time compiling.
+set "OUT_DIR=%~dp0Build-exe\Portable_v!VERSION!"
+set "APP_EXE=!OUT_DIR!\Lucid Git-!VERSION!-win-x64-portable.exe"
+if exist "!APP_EXE!" (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [IO.File]::Open($env:APP_EXE, 'Open', 'ReadWrite', 'None').Close() } catch { exit 1 }"
+  if errorlevel 1 (
+    echo ERROR: The previous portable build cannot be overwritten:
+    echo   !APP_EXE!
+    echo It is probably still running. Close Lucid Git and run this script again.
+    echo If it is not running, a virus scanner may be holding the file, or the
+    echo file may be read-only.
+    goto :fail
+  )
+)
+
 :: -- [1/3] Dependencies --------------------------------------------------------
 :: Unlike the release scripts this does not run "npm ci" every time. A clean
 :: reinstall takes minutes and this script is meant to be run repeatedly while
@@ -86,7 +104,6 @@ echo.
 :: different things to double-click.
 echo [3/3] Packaging portable executable...
 set CSC_IDENTITY_AUTO_DISCOVERY=false
-set "OUT_DIR=%~dp0Build-exe\Portable_v!VERSION!"
 call npx electron-builder --win portable --x64 ^
   --config.directories.output="!OUT_DIR!" ^
   --config.portable.artifactName="${productName}-${version}-win-x64-portable.${ext}"
@@ -95,7 +112,6 @@ if errorlevel 1 (
   goto :fail
 )
 
-set "APP_EXE=!OUT_DIR!\Lucid Git-!VERSION!-win-x64-portable.exe"
 if not exist "!APP_EXE!" (
   echo WARNING: Packaging reported success but the expected file is missing:
   echo   !APP_EXE!
