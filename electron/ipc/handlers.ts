@@ -12,7 +12,7 @@ import { previewLocalization } from '../services/LocalizationService'
 import { blueprintRevisionService } from '../services/BlueprintRevisionService'
 import { nativeSceneService } from '../services/NativeSceneService'
 import { fastGeometryService } from '../services/FastGeometryService'
-import type { BlueprintRequest } from '../blueprintTypes'
+import type { BlueprintRequest, LevelRequest } from '../blueprintTypes'
 import { presenceService } from '../services/PresenceService'
 import { firebasePresenceService, validateFirebaseConfig } from '../services/FirebasePresenceService'
 import { PresenceSession } from '../services/PresenceSession'
@@ -1383,10 +1383,16 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
     try { return await blueprintRevisionService.compare(repoPath, request, controller.signal) }
     finally { event.sender.removeListener('destroyed', destroyed); blueprintReads.delete(key) }
   })
-  handle(CHANNELS.BLUEPRINT_CANCEL, (event, requestId: string) => { blueprintReads.get(event.sender.id + ':' + requestId)?.abort() })
+  handle(CHANNELS.BLUEPRINT_CANCEL, (event, requestId: string) => { for (const kind of ['', 'level:']) blueprintReads.get(kind + event.sender.id + ':' + requestId)?.abort() })
   handle(CHANNELS.BLUEPRINT_STAMP, (_event, repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => blueprintRevisionService.stamp(repoPath, request))
-  handle(CHANNELS.LEVEL_OVERVIEW, (_event, repoPath: string, filePath: string) => fastGeometryService.level(repoPath, filePath))
-  handle(CHANNELS.MESH_MATERIALS, (_event, repoPath: string, filePath: string, packages: string[]) => fastGeometryService.materials(repoPath, filePath, packages))
+  handle(CHANNELS.LEVEL_OVERVIEW, async (event, repoPath: string, request: LevelRequest) => {
+    // Only the level a window is showing is worth reading; BLUEPRINT_CANCEL ends it when the viewer moves on.
+    const key = 'level:' + event.sender.id + ':' + request.requestId, controller = new AbortController(), destroyed = () => controller.abort()
+    blueprintReads.set(key, controller); event.sender.once('destroyed', destroyed)
+    try { return await blueprintRevisionService.level(repoPath, request, controller.signal) }
+    finally { event.sender.removeListener('destroyed', destroyed); blueprintReads.delete(key) }
+  })
+  handle(CHANNELS.MESH_MATERIALS, (_event, repoPath: string, filePath: string, packages: string[], size?: number) => fastGeometryService.materials(repoPath, filePath, packages, size))
   handle(CHANNELS.NATIVE_SCENE_READ, (_event, key: string) => nativeSceneService.read(key))
 
   handle(CHANNELS.ASSET_DIFF_PREVIEW, (_event, repoPath: string, filePath: string, leftRef: string, rightRef: string, editorBinaryOverride?: string) =>

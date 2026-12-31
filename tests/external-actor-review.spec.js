@@ -53,6 +53,32 @@ test('unchanged map groups only changed actors with exact staged and working pro
   expect(git(repo, 'status', '--porcelain')).toBe(status)
 })
 
+test('level overview reads both revisions of the map and of changed actors, and stops when cancelled', async () => {
+  const { repo, service } = setup(), { fastGeometryService: shapes } = require('../dist-electron/services/FastGeometryService')
+  const added = prefix + 'D/EF/' + '3'.repeat(22) + '.uasset'
+  write(repo, map, { ...world, note: 'newer' }); write(repo, actor, saved(2)); write(repo, added, saved(4))
+  const kept = [shapes.library, shapes.mounts, shapes.reader], read = file => JSON.parse(fs.readFileSync(file, 'utf8')), calls = []
+  shapes.library = async () => ({ library: 'x', engine: 'x' }); shapes.mounts = async () => ({})
+  shapes.reader = { stop() {}, read: async (_, file, __, options) => {
+    calls.push({ after: read(file), before: options.before && read(options.before), files: fs.readFileSync(options.list, 'utf8').split('\n').map(line => { const own = /^([12])\t(.*)$/.exec(line); return own ? own[1] + ':' + read(own[2]).assetReview.objects[0].properties.Value : path.basename(line) }).sort() })
+    return '{}'
+  } }
+  const request = { filePath: map, leftRef: 'HEAD', rightRef: 'WORKING', requestId: 'x' }
+  try {
+    await service.level(repo, { ...request, externalActors: true })
+    expect(calls[0].before.note).toBeUndefined(); expect(calls[0].after.note).toBe('newer')
+    expect(calls[0].files).toEqual(['1:1', path.basename(other), '2:2', '2:4'])
+    // Without actor review, actor files come from disk. A new map has no earlier revision.
+    await service.level(repo, request); expect(calls[1].files).toEqual([actor, other, added].map(file => path.basename(file)).sort())
+    await service.level(repo, { ...request, leftRef: 'ABSENT' }); expect(calls[2].before).toBeUndefined()
+    await expect(service.level(repo, { ...request, leftRef: 'ABSENT', rightRef: 'ABSENT' })).rejects.toThrow('absent in both revisions')
+    await expect(service.level(repo, { ...request, filePath: '../Secret.umap' })).rejects.toThrow('repository-relative')
+    let stopped = 0, fail; const started = new Promise(resolve => { shapes.reader = { stop() { stopped++; fail(new Error('stopped')) }, read: () => new Promise((_, reject) => { fail = reject; resolve() }) } })
+    const controller = new AbortController(), running = service.level(repo, request, controller.signal), outcome = expect(running).rejects.toThrow('stopped')
+    await started; controller.abort(); await outcome; expect(stopped).toBe(1)
+  } finally { [shapes.library, shapes.mounts, shapes.reader] = kept }
+})
+
 test('untracked additions, deletions and companion-only changes are discovered without decoding unchanged packages', async () => {
   const { repo, compare } = setup()
   fs.unlinkSync(path.join(repo, actor)); write(repo, prefix + 'D/EF/' + '3'.repeat(22) + '.uasset', saved(4))
@@ -143,7 +169,7 @@ test('browser groups external changes under an unchanged owning map and preserve
     await page.goto(`http://127.0.0.1:${server.address().port}`)
     await page.getByRole('button', { name: 'Review owning map', exact: true }).click()
     await expect(page.getByLabel('Changed external actor packages')).toContainText('1 of 4 changed actor packages reviewed · 3 omitted')
-    await expect(page.locator('.uar-heading')).toContainText(map)
+    await expect(page.locator('.uar-heading')).toContainText(path.posix.basename(map)); await expect(page.locator('.uar-heading')).toContainText(path.posix.dirname(map))
     await page.getByRole('button', { name: 'Changes', exact: true }).click()
     await expect(page.locator('.bpc-change')).toContainText('1 → 2')
     await page.getByRole('button', { name: /^Serialized details/ }).click()

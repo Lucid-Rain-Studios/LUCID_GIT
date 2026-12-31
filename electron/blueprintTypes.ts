@@ -50,10 +50,22 @@ export interface BlueprintDocument {
   /** Picture the Unreal editor saved with the asset. */
   thumbnail?: { mime: 'image/png' | 'image/jpeg'; data: string }
 }
-/** Simplified level from saved packages. Arrays are base64: Float32 positions/matrices, Int32 indices/actors. */
+/** Which level to draw, and the two revisions to switch between. */
+export type LevelRequest = Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef' | 'externalActors' | 'requestId'> & {
+  /** Also read texture coordinates and which materials every placement wears. */
+  surfaces?: boolean
+}
+/**
+ * Simplified level from saved packages. Arrays are base64: Float32 positions/matrices, Int32 indices/actors.
+ * `sides` has one byte per placement: 1 only in the left revision, 2 only in the right, 3 in both. Without it, all are in both.
+ */
 export interface LevelOverview {
   schemaVersion: 1
-  meshes: Array<{ name: string; exact: boolean; simplified: boolean; vertexCount: number; triangleCount: number; positions: string; indices: string; matrices: string; actors: string }>
+  meshes: Array<{ name: string; exact: boolean; simplified: boolean; vertexCount: number; triangleCount: number; positions: string; indices: string; matrices: string; actors: string; sides?: string
+    /** With surfaces: coordinates per corner, slot per triangle, material sets by slot (-1 for none), and the set of each placement. */
+    uvs?: string; slots?: string; looks?: number[][]; look?: string; lookBefore?: string }>
+  /** Material packages that `looks` points into. */
+  materials?: string[]
   actors: Array<{ id: string; label: string }>
   stats: { placements: number; placeholders: number; omitted: number; triangles: number; packages: number; totalPackages: number; failed: number; actorMs: number; totalMs: number }
   skipped: Record<string, number>

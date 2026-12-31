@@ -102,7 +102,14 @@ function previewAsset(dir, url) {
   return fs.readFileSync(path.join(dir, url.slice(1)))
 }
 
+/** Pick an entry of one of the review's drop-downs by its visible name. */
+async function chooseOption(page, label, name) {
+  await page.getByRole('combobox', { name: label, exact: true }).click()
+  await page.getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click()
+}
+
 module.exports = {
+  chooseOption,
   previewAsset,
   DIST, git, tmpDir, cleanup, lfsRepo, breakToPointer, sizeOf,
   measureLoopTicks, countGitSpawns,

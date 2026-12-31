@@ -38,7 +38,7 @@ test('large source mesh draws on the GPU with bounded DOM, camera controls, wire
     await page.setViewportSize({width:1000,height:900});await page.goto(`http://127.0.0.1:${server.address().port}`)
     const field=page.getByRole('region',{name:'Unreal source mesh preview'}),canvas=page.getByLabel('GPU source geometry')
     await expect(canvas).toBeVisible();await expect(page.getByRole('alert')).toHaveCount(0)
-    await expect(page.locator('.uar-mesh')).toContainText('25600 source vertices · 50562 source triangles')
+    await expect(page.locator('.uar-mesh')).toContainText('25,600 source vertices · 50,562 source triangles')
     await expect(field.locator('polygon,line,circle')).toHaveCount(0)
     await expect.poll(()=>page.evaluate(()=>window.gpuDraws)).toBeGreaterThan(0)
     const pixels=()=>canvas.evaluate(element=>{const gl=element.getContext('webgl2'),data=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,data);return data.filter((_,i)=>i%4===3&&data[i]>0).length})

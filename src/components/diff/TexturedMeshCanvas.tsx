@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { CollisionHull, MeshCamera, Vertex } from '../../lib/meshReview'
+import { useSvgBox } from './useSvgBox'
 import { imageBlob, surfaceTriangles, type MeshSurface } from '../../lib/meshSurface'
 
 /** Source mesh with the base color of each material slot. Redrawn only when the camera or a texture changes. */
 export function TexturedMeshCanvas({ hull, surface, center, radius, camera }: { hull: CollisionHull; surface: MeshSurface; center: Vertex; radius: number; camera: MeshCamera }) {
   const host = useRef<HTMLDivElement>(null), draw = useRef<(() => void) | null>(null)
-  const current = useRef(camera); current.current = camera
+  const frame = useRef<SVGForeignObjectElement>(null), { box, place } = useSvgBox(frame)
+  const current = useRef({ camera, box }); current.current = { camera, box }
   const [error, setError] = useState('')
   useEffect(() => {
     // A fresh canvas per mesh: a released WebGL context cannot be reused.
@@ -15,7 +17,8 @@ export function TexturedMeshCanvas({ hull, surface, center, radius, camera }: { 
     try { renderer = new THREE.WebGLRenderer({ canvas: element, antialias: true, alpha: true, preserveDrawingBuffer: true }) }
     catch { setError('Material preview unavailable. Enable WebGL and reopen the preview.'); return }
     setError(''); element.setAttribute('aria-label', 'Mesh with base color materials'); element.style.cssText = 'width:100%;height:100%;display:block'; parent.append(element)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); renderer.setSize(400, 360, false)
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    let sized: typeof box | undefined
     const scene = new THREE.Scene(), view = new THREE.OrthographicCamera(-1, 1, 1, -1, .01, 10), light = new THREE.DirectionalLight(0xffffff, 2.4)
     view.up.set(0, 0, 1); scene.add(new THREE.HemisphereLight(0xffffff, 0x8088a0, 2), light, light.target)
     const data = surfaceTriangles(hull.vertices, hull.indices, surface), geometry = new THREE.BufferGeometry(), group = new THREE.Group()
@@ -28,8 +31,9 @@ export function TexturedMeshCanvas({ hull, surface, center, radius, camera }: { 
     let closed = false
     const textures: THREE.Texture[] = [], pictures: ImageBitmap[] = []
     draw.current = () => {
-      const state = current.current
-      view.left = -200 / (145 * state.zoom); view.right = -view.left; view.top = 180 / (145 * state.zoom); view.bottom = -view.top
+      const { camera: state, box } = current.current
+      if (sized !== box) { sized = box; renderer.setSize(...box.pixels, false) }
+      view.left = -box.width / 2 / (145 * state.zoom); view.right = -view.left; view.top = box.height / 2 / (145 * state.zoom); view.bottom = -view.top
       view.position.set(3 * Math.sin(state.yaw) * Math.cos(state.pitch), -3 * Math.cos(state.yaw) * Math.cos(state.pitch), 3 * Math.sin(state.pitch))
       view.lookAt(0, 0, 0); view.updateProjectionMatrix(); view.updateMatrixWorld()
       // The light follows the camera, so no side of the mesh is ever black.
@@ -61,6 +65,6 @@ export function TexturedMeshCanvas({ hull, surface, center, radius, camera }: { 
       renderer.dispose(); renderer.forceContextLoss(); element.remove()
     }
   }, [hull, surface, center, radius])
-  useEffect(() => { draw.current?.() }, [camera])
-  return <foreignObject x="0" y="0" width="400" height="360" pointerEvents="none"><div ref={host} style={{ width: '100%', height: '100%', display: error ? 'none' : 'block' }}/>{error && <div role="alert">{error}</div>}</foreignObject>
+  useEffect(() => { draw.current?.() }, [camera, box])
+  return <foreignObject ref={frame} {...place} pointerEvents="none"><div ref={host} style={{ width: '100%', height: '100%', display: error ? 'none' : 'block' }}/>{error && <div role="alert">{error}</div>}</foreignObject>
 }

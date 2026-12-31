@@ -86,7 +86,7 @@ static partial class MaterialReader
                 for (var depth = 0; depth < 12 && graph == null; depth++)
                 {
                     if (folders.Locate(package) is not { } file) { item["reason"] = "Not in this project"; break; }
-                    var asset = MeshReader.Open(file);
+                    var asset = MeshReader.Open(file, type => type.StartsWith("Material"));
                     var instance = asset.Exports.OfType<NormalExport>().FirstOrDefault(export => export.GetExportClassType().ToString().StartsWith("MaterialInstance") && export["Parent"] != null);
                     if (instance == null) { graph = graphs.GetOrAdd(package, _ => new(() => Follow(asset))).Value; break; }
                     // The nearest instance wins, so a value already seen is kept.
@@ -184,7 +184,7 @@ static partial class MaterialReader
     /// <summary>First mip of the source image, reduced to a preview. Compressed originals pass through unchanged.</summary>
     static (JObject? Image, bool Color) Texture(string file, int size)
     {
-        var asset = MeshReader.Open(file);
+        var asset = MeshReader.Open(file, type => type == "Texture2D");
         var export = asset.Exports.OfType<NormalExport>().FirstOrDefault(entry => entry.GetExportClassType().ToString() == "Texture2D");
         if (export?["Source"] is not StructPropertyData source) return (null, false);
         var color = export["SRGB"] is not BoolPropertyData { Value: false };
@@ -308,7 +308,15 @@ static partial class MaterialReader
     static readonly uint[] Crc = Enumerable.Range(0, 256).Select(value => { var crc = (uint)value; for (var bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? 0xedb88320 ^ crc >> 1 : crc >> 1; return crc; }).ToArray();
 
     /// <summary>Material slots follow the tagged properties of a static mesh, without a tag of their own.</summary>
-    public static List<(string Name, string Imported, string? Package)> Slots(UAsset asset)
+    public static List<(string Name, string Imported, string? Package)> Slots(string file)
+    {
+        // Parsing every export of a mesh can take gigabytes of memory; the slots only need its raw bytes.
+        var asset = MeshReader.Open(file, CustomSerializationFlags.SkipParsingExports);
+        var slots = Slots(asset);
+        return slots.Count > 0 || asset.ObjectVersionUE5 != ObjectVersionUE5.UNKNOWN ? slots : Slots(MeshReader.Open(file));
+    }
+
+    static List<(string Name, string Imported, string? Package)> Slots(UAsset asset)
     {
         var mesh = asset.Exports.FirstOrDefault(export => export.GetExportClassType().ToString() == "StaticMesh");
         var data = mesh switch { RawExport raw => raw.Data, NormalExport normal => normal.Extras, _ => null } ?? [];

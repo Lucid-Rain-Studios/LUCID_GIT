@@ -1,4 +1,7 @@
-import { mapAxes, mapPositions, mapVisiblePositions, type MapPlane } from '../../lib/mapReview'
+import { filterCounts, mapAxes, mapPositions, mapVisiblePositions, passesFilter, type ChangeFilter, type MapPlane } from '../../lib/mapReview'
+import { LocateFixed } from 'lucide-react'
+import { BlueprintChoice } from './BlueprintChoice'
+import { ChangeFilterChoice, PreviewTools, PreviewZoom } from './PreviewToolbar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { UnrealAssetObject } from '../../../electron/blueprintTypes'
 import type { AssetObjectChange } from '../../lib/unrealAssetReview'
@@ -8,8 +11,10 @@ type Camera = { zoom: number; x: number; y: number }
 const fit: Camera = { zoom: 1, x: 0, y: 0 }
 
 /** Bounded component-relative schematic. Camera changes never request asset data. */
-export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canCompare, scope = 'all', roots = [], actorCount = 0, onScope, plane = 'XY', onPlane, attachment, onAttachment, names, objects, allObjects, changes, side, selected, camera, onCamera, onSelect }: {
-  query: string; onQuery(query: string): void; changedOnly: boolean; onChangedOnly(value: boolean): void; canCompare: boolean
+export function MapPreview({ query, onQuery, show, onShow, removed, canCompare, scope = 'all', roots = [], actorCount = 0, onScope, plane = 'XY', onPlane, attachment, onAttachment, names, objects, allObjects, changes, side, selected, camera, onCamera, onSelect }: {
+  query: string; onQuery(query: string): void; show: ChangeFilter; onShow(value: ChangeFilter): void; canCompare: boolean
+  /** Objects only the base has. The selected revision shows them while changes are filtered. */
+  removed?: UnrealAssetObject[]
   scope?: 'roots' | 'all'; roots?: UnrealAssetObject[]; actorCount?: number; onScope?(scope: 'roots' | 'all'): void
   plane?: MapPlane; onPlane?(plane: MapPlane): void; names?: Map<string, string>; objects: UnrealAssetObject[]; allObjects: UnrealAssetObject[]; changes: AssetObjectChange[]; side: 'left' | 'right'; selected?: string
   camera: Camera; onCamera(camera: Camera): void; onSelect(object: UnrealAssetObject): void
@@ -25,7 +30,9 @@ export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canComp
   const drag = useRef<{ id: number; x: number; y: number; camera: Camera } | null>(null)
   const cameraRef = useRef(camera)
   cameraRef.current = camera
-  const decoded = useMemo(() => attachment ? attachment.points.filter(point => scope !== 'roots' || roots.includes(point.object)) : mapPositions(scope === 'roots' ? roots : objects, plane), [attachment, objects, roots, scope, plane])
+  const ghosts = useMemo(() => attachment || side === 'left' ? [] : mapPositions(removed ?? [], plane), [attachment, side, removed, plane])
+  const own = useMemo(() => attachment ? attachment.points.filter(point => scope !== 'roots' || roots.includes(point.object)) : mapPositions(scope === 'roots' ? roots : objects, plane), [attachment, objects, roots, scope, plane])
+  const decoded = useMemo(() => show === 'removed' || show === 'changes' ? [...own, ...ghosts] : own, [own, ghosts, show])
   const name = (object: UnrealAssetObject) => names?.get(object.path) ?? object.name
   const bounds = useMemo(() => {
     const points = (attachment?.allPoints ?? mapPositions(allObjects, plane)).slice(0, 2000)
@@ -34,7 +41,8 @@ export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canComp
     return points.length ? { x: minX / 2 + maxX / 2, y: minY / 2 + maxY / 2, width: Math.max(100, maxX - minX), height: Math.max(100, maxY - minY) } : { x: 0, y: 0, width: 100, height: 100 }
   }, [allObjects, attachment, plane])
   const scale = Math.max(.000000001, Math.min((size.width - 40) / bounds.width, (size.height - 40) / bounds.height))
-  const changed = useMemo(() => new Map(changes.filter(item => item[side]).map(item => [item[side]!.path, item.kind])), [changes, side])
+  const changed = useMemo(() => new Map([...ghosts.map(point => [point.object.path, 'removed'] as [string, AssetObjectChange['kind']]), ...changes.filter(item => item[side]).map(item => [item[side]!.path, item.kind] as [string, AssetObjectChange['kind']])]), [changes, side, ghosts])
+  const counts = useMemo(() => filterCounts([...own, ...ghosts].map(point => changed.get(point.object.path))), [own, ghosts, changed])
   const movements = useMemo(() => changes.flatMap(change => {
     if (attachment) return [] // Parent-derived edits are not direct component changes.
     if (!change.left || !change.right || change.ambiguous) return []
@@ -66,7 +74,8 @@ export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canComp
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
   })
-  const changedPaths = useMemo(() => new Set(changed.keys()), [changed])
+  const changedOnly = show !== 'all'
+  const changedPaths = useMemo(() => new Set([...changed].filter(([, kind]) => passesFilter(show, kind)).map(([path]) => path)), [changed, show])
   const results = useMemo(() => mapVisiblePositions(decoded, { query, names, changedOnly, changedPaths, selected, limit: mapDots }), [decoded, query, names, changedOnly, changedPaths, selected, mapDots])
   const visible = results.visible
   const visiblePaths = new Set(visible.map(point => point.object.path))
@@ -80,12 +89,15 @@ export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canComp
     onCamera({ zoom, x: -((minX / 2 + maxX / 2) - bounds.x) * scale * zoom, y: ((minY / 2 + maxY / 2) - bounds.y) * scale * zoom })
   }
   return <section className="uar-map">
-    <div className="uar-map-navigation">{onPlane && <div className="uar-map-tools" role="group" aria-label="Map projection">{(['XY', 'XZ', 'YZ'] as const).map(value => <button className="lg-toolbar-control" key={value} aria-pressed={plane === value} onClick={() => { drag.current = null; setHover(null); onPlane(value) }}>{({ XY: 'Top (XY)', XZ: 'Front (XZ)', YZ: 'Side (YZ)' })[value]}</button>)}</div>}
-    <div className="uar-map-tools"><button className="lg-toolbar-control" onClick={() => onCamera(fit)}>Fit map</button><button className="lg-toolbar-control" aria-label="Zoom map in" onClick={() => zoomAt(1.5, size.width / 2, size.height / 2)}>+</button><button className="lg-toolbar-control" aria-label="Zoom map out" onClick={() => zoomAt(1 / 1.5, size.width / 2, size.height / 2)}>−</button><button className="lg-toolbar-control" disabled={!point} onClick={() => { if (point) onCamera({ ...camera, x: -(point.x - bounds.x) * scale * camera.zoom, y: (point.y - bounds.y) * scale * camera.zoom }) }}>Focus selected</button><small>{Math.round(camera.zoom * 100)}%</small></div>
-    </div>
-    {visibleMovements.length > 0 && <div className="uar-map-tools"><button className="lg-toolbar-control" aria-pressed={movement} onClick={() => setMovement(value => !value)}>Compare saved positions</button><small>{visibleMovements.length} displayed matched {plane} edits · guides compare relative values, not world movement</small></div>}
-    <input className="uar-filter" aria-label="Filter map positions" placeholder="Search actor/object names, classes or paths…" value={query} onChange={event => { setHover(null); onQuery(event.target.value) }} />
-    <div className="uar-map-tools"><button className="lg-toolbar-control" aria-pressed={changedOnly} disabled={!canCompare} onClick={() => { setHover(null); onChangedOnly(!changedOnly) }}>Changed dots only</button><button className="lg-toolbar-control" disabled={!visible.length} onClick={fitResults}>Fit results</button><small role="status">{visible.length} shown · {results.total} matching of {decoded.length} positions{results.omitted ? ` · ${results.omitted} omitted` : ''}</small></div>
+    <PreviewTools>
+      {onPlane && <BlueprintChoice id="uar-map-plane" label="Projection" value={plane} items={[{ value: 'XY', name: 'Top', detail: 'XY' }, { value: 'XZ', name: 'Front', detail: 'XZ' }, { value: 'YZ', name: 'Side', detail: 'YZ' }]} onChange={value => { drag.current = null; setHover(null); onPlane(value as MapPlane) }}/>}
+      {canCompare && <ChangeFilterChoice value={show} counts={counts} onChange={value => { setHover(null); onShow(value) }}/>}
+      <input className="uar-filter uar-options-search" type="search" aria-label="Filter map positions" placeholder="Search actors…" value={query} onChange={event => { setHover(null); onQuery(event.target.value) }}/>
+      <PreviewZoom value={camera.zoom} subject="map" fitLabel="Fit map" onFit={() => onCamera(fit)} onZoom={factor => zoomAt(factor, size.width / 2, size.height / 2)}/>
+      <button className="lg-toolbar-control lg-icon-control" aria-label="Focus selected" title="Focus selected" disabled={!point} onClick={() => { if (point) onCamera({ ...camera, x: -(point.x - bounds.x) * scale * camera.zoom, y: (point.y - bounds.y) * scale * camera.zoom }) }}><LocateFixed size={14}/></button>
+      {(query.trim() || changedOnly) && <button className="lg-toolbar-control" disabled={!visible.length} onClick={fitResults}>Fit results</button>}
+      {visibleMovements.length > 0 && <button className="lg-toolbar-control" aria-pressed={movement} title={`Compare saved positions: ${visibleMovements.length} displayed matched ${plane} edits. Guides compare relative values, not world movement.`} onClick={() => setMovement(value => !value)}>Moved {visibleMovements.length}</button>}
+    </PreviewTools>
     <div ref={field} className="uar-map-field" role="region" tabIndex={0} aria-label={attachment ? 'Serialized attachment-composed positions' : 'Serialized component-relative positions'} aria-describedby="uar-map-help"
       onPointerDown={event => { if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return; event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, camera }; setHover(null) }}
       onPointerMove={event => { const start = drag.current; if (start && start.id === event.pointerId) onCamera({ ...start.camera, x: start.camera.x + event.clientX - start.x, y: start.camera.y + event.clientY - start.y }) }}
@@ -99,16 +111,16 @@ export function MapPreview({ query, onQuery, changedOnly, onChangedOnly, canComp
       {active && <div className="uar-map-tooltip" role="tooltip"><strong>{name(active.object)}</strong><span>{active.object.sourcePackage ?? active.object.outer}</span><span>{horizontal} {active.x}, {vertical} {active.y} cm · {changed.get(active.object.path) ?? 'unchanged'}</span></div>}
       <span className="uar-map-axis" aria-hidden="true">↑ {vertical} · {horizontal} →</span>
     </div>
+    <div className="uar-status uar-caption"><span role="status">{visible.length} shown · {results.total} matching of {decoded.length} positions{results.omitted ? ` · ${results.omitted} omitted` : ''}</span>{canCompare && <span className="uar-map-legend"><span className="uar-added">● Added</span><span className="uar-modified">● Changed</span><span className="uar-removed">● Removed</span></span>}<span>Drag to pan · scroll to zoom · Home fits</span></div>
     <details className="uar-map-options"><summary>Map options and position coverage</summary>
+    <p id="uar-map-help" className="uar-caption">Drag to pan · scroll to zoom · Shift + scroll pans · arrow keys pan · +/− zoom · Home fits. Hover or focus a dot for its name; click to inspect.</p>
     <p className="uar-caption">Schematic · {attachment ? 'saved attachment-composed' : 'saved component-relative'} {plane} in cm (+{vertical} up). This is not a reconstructed world.</p>
     {onAttachment && <div className="uar-map-tools" role="group" aria-label="Map transform mode"><button className="lg-toolbar-control" aria-pressed={!attachment} onClick={() => onAttachment(false)}>Relative positions</button><button className="lg-toolbar-control" aria-pressed={!!attachment} onClick={() => onAttachment(true)}>Saved attachments</button></div>}
     {attachment && <p className="uar-caption" role="status">Explicit saved chains only; no inherited defaults, sockets, Blueprint execution or world reconstruction. Changed markers describe saved component fields, not inherited movement. {Array.from(attachment.unresolved, ([reason, count]) => `${count} unresolved: ${reason}`).join(' · ')}</p>}
     {onScope && <div className="uar-map-tools" role="group" aria-label="Map dot scope"><button className="lg-toolbar-control" aria-pressed={scope === 'roots'} onClick={() => { drag.current = null; setHover(null); onScope('roots') }}>Actor roots</button><button className="lg-toolbar-control" aria-pressed={scope === 'all'} onClick={() => { drag.current = null; setHover(null); onScope('all') }}>All positioned exports</button></div>}
     {scope === 'roots' && <p className="uar-caption">{decoded.length} positioned actor roots of {actorCount} saved actors · {actorCount - roots.length} actors have no unique owned root · {roots.length - decoded.length} roots lack {attachment ? 'a supported saved attachment chain' : `complete saved ${plane} coordinates`}. Markers describe root-component changes.</p>}
-    </details>
     {scope === 'all' && <p className="uar-caption">{objects.length - decoded.length} package objects have no {attachment ? 'supported saved attachment position' : `complete saved ${plane} coordinates`}; these may be nonspatial objects or components with omitted/inherited values.</p>}
-    <details className="uar-map-help"><summary>Navigation help</summary><p id="uar-map-help" className="uar-caption">Drag to pan · scroll to zoom · Shift + scroll pans · arrow keys pan · +/− zoom · Home fits. Hover or focus a dot for its name; click to inspect.</p></details>
-    <div className="uar-map-legend"><span className="uar-added">○ Added</span><span className="uar-removed">○ Removed</span><span className="uar-modified">○ Modified</span><span className="uar-unknown">○ Unknown</span><span>○ Unchanged</span></div>
     <details className="uar-map-list"><summary>{visible.length} of {results.total} matching saved {plane} positions · select overlapping objects{results.omitted ? ` · ${results.omitted} omitted` : ''}</summary><div>{visible.map(point => <button className="uar-row" key={point.object.path} onClick={() => { onSelect(point.object); onCamera({ ...camera, x: -(point.x - bounds.x) * scale * camera.zoom, y: (point.y - bounds.y) * scale * camera.zoom }) }}><span>{name(point.object)}<small>{point.x}, {point.y} cm · {point.object.sourcePackage ?? point.object.outer}</small></span></button>)}</div></details>
+    </details>
   </section>
 }

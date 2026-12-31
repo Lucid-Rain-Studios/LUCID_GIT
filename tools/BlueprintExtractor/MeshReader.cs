@@ -42,20 +42,26 @@ static class MeshReader
         }
     }
 
+    /// <summary>Material slot of every triangle. Groups name the slot they were imported for; an unnamed group uses its own position.</summary>
+    public static int[] TriangleSlots(Mesh mesh, List<(string Name, string Imported, string? Package)> slots)
+    {
+        int Slot(int group) { var name = group >= 0 && group < mesh.GroupNames?.Length ? mesh.GroupNames[group] : ""; var index = slots.FindIndex(slot => slot.Imported == name); if (index < 0) index = slots.FindIndex(slot => slot.Name == name); return index >= 0 ? index : Math.Clamp(group, 0, slots.Count - 1); }
+        var map = new Dictionary<int, int>(); var parts = new int[mesh.Indices.Length / 3];
+        for (var i = 0; i < parts.Length; i++) { var group = mesh.Groups?[i] ?? 0; if (!map.TryGetValue(group, out var slot)) map[group] = slot = Slot(group); parts[i] = slot; }
+        return parts;
+    }
+
     /// <summary>Source LODs with the material slot of every triangle.</summary>
     public static JObject Surface(string file, int maxTriangles)
     {
         var meshes = Read(file, maxTriangles, false, true);
         List<(string Name, string Imported, string? Package)> slots = [];
-        try { if (meshes.Count > 0) slots = MaterialReader.Slots(Open(file)); } catch (Exception) { /* Shapes still work without materials. */ }
+        try { if (meshes.Count > 0) slots = MaterialReader.Slots(file); } catch (Exception) { /* Shapes still work without materials. */ }
         var lods = meshes.Select(mesh =>
         {
             var json = mesh.ToJson();
             if (slots.Count == 0 || mesh.Uvs == null) return json;
-            // Groups name the slot they were imported for; an unnamed group uses its own position.
-            int Slot(int group) { var name = group >= 0 && group < mesh.GroupNames?.Length ? mesh.GroupNames[group] : ""; var index = slots.FindIndex(slot => slot.Imported == name); if (index < 0) index = slots.FindIndex(slot => slot.Name == name); return index >= 0 ? index : Math.Clamp(group, 0, slots.Count - 1); }
-            var map = new Dictionary<int, int>(); var parts = new int[mesh.Indices.Length / 3];
-            for (var i = 0; i < parts.Length; i++) { var group = mesh.Groups?[i] ?? 0; if (!map.TryGetValue(group, out var slot)) map[group] = slot = Slot(group); parts[i] = slot; }
+            var parts = TriangleSlots(mesh, slots);
             json["uvs"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(mesh.Uvs)); json["slots"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(parts));
             return json;
         });
@@ -63,12 +69,20 @@ static class MeshReader
     }
 
     /// <summary>Open a package that the Unreal editor may also have open.</summary>
-    public static UAsset Open(string file)
+    public static UAsset Open(string file, CustomSerializationFlags also = CustomSerializationFlags.None)
     {
         if (new FileInfo(file).Length > MaxPayload) throw new InvalidDataException("Asset exceeds the 256 MB limit.");
-        var asset = new UAsset(EngineVersion.UNKNOWN) { FilePath = file, CustomSerializationFlags = CustomSerializationFlags.SkipPreloadDependencyLoading };
+        var asset = new UAsset(EngineVersion.UNKNOWN) { FilePath = file, CustomSerializationFlags = CustomSerializationFlags.SkipPreloadDependencyLoading | also };
         using var reader = new AssetBinaryReader(new MemoryStream(Bytes(file)), asset);
         asset.Read(reader);
+        return asset;
+    }
+    /// <summary>Open a package and parse only the exports of some classes. Others stay raw: parsing them can take gigabytes of memory.</summary>
+    public static UAsset Open(string file, Func<string, bool> wanted)
+    {
+        var asset = Open(file, CustomSerializationFlags.SkipParsingExports);
+        using var reader = new AssetBinaryReader(new MemoryStream(Bytes(file)), asset);
+        for (var i = 0; i < asset.Exports.Count; i++) if (wanted(asset.Exports[i].GetExportClassType().ToString())) asset.ParseExport(reader, i);
         return asset;
     }
     static byte[] Bytes(string file)

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CHANNELS } from './ipc/channels'
 import type { RecoveryGitTask } from './indexRecoveryTypes'
-import type { BlueprintRequest } from './blueprintTypes'
+import type { BlueprintRequest, LevelRequest } from './blueprintTypes'
 
 const api = {
   openMergeWindow: (context: import('./mergeWindowTypes').MergeWindowContext): Promise<void> =>
@@ -37,8 +37,8 @@ const api = {
   blueprintCompare: (repoPath: string, request: BlueprintRequest) => ipcRenderer.invoke(CHANNELS.BLUEPRINT_COMPARE, repoPath, request),
   blueprintCancel: (requestId: string) => ipcRenderer.invoke(CHANNELS.BLUEPRINT_CANCEL, requestId),
   blueprintStamp: (repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => ipcRenderer.invoke(CHANNELS.BLUEPRINT_STAMP, repoPath, request),
-  levelOverview: (repoPath: string, filePath: string) => ipcRenderer.invoke(CHANNELS.LEVEL_OVERVIEW, repoPath, filePath),
-  meshMaterials: (repoPath: string, filePath: string, packages: string[]) => ipcRenderer.invoke(CHANNELS.MESH_MATERIALS, repoPath, filePath, packages),
+  levelOverview: (repoPath: string, request: LevelRequest) => ipcRenderer.invoke(CHANNELS.LEVEL_OVERVIEW, repoPath, request),
+  meshMaterials: (repoPath: string, filePath: string, packages: string[], size?: number) => ipcRenderer.invoke(CHANNELS.MESH_MATERIALS, repoPath, filePath, packages, size),
   nativeSceneRead: (key: string) => ipcRenderer.invoke(CHANNELS.NATIVE_SCENE_READ, key),
   diagnoseIndex: (repoPath: string) => ipcRenderer.invoke(CHANNELS.GIT_INDEX_DIAGNOSE, repoPath),
   repairIndex: (repoPath: string, token: string) => ipcRenderer.invoke(CHANNELS.GIT_INDEX_REPAIR, repoPath, token),

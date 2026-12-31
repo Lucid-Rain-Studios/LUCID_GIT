@@ -46,6 +46,8 @@ interface VirtualRowsProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'c
   gap?: number
   paddingStart?: number
   paddingEnd?: number
+  /** Scroll just enough to show this row, whenever the value changes. */
+  reveal?: number
   children: (index: number) => React.ReactNode
 }
 
@@ -54,7 +56,7 @@ interface VirtualRowsProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'c
  * everything else a hidden row must remember belongs to the caller. The element
  * itself scrolls, so it needs a bounded height from its style or its parent.
  */
-export function VirtualRows({ count, getKey, size, measure = false, gap = 0, paddingStart = 0, paddingEnd = 0, children, style, ...rest }: VirtualRowsProps) {
+export function VirtualRows({ count, getKey, size, measure = false, gap = 0, paddingStart = 0, paddingEnd = 0, reveal, children, style, ...rest }: VirtualRowsProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(new Set<Key>())
   const focused = useRef<Key | null>(null)
@@ -80,6 +82,7 @@ export function VirtualRows({ count, getKey, size, measure = false, gap = 0, pad
     getScrollElement: () => scroller.current,
     estimateSize: index => typeof size === 'number' ? size : size(index),
   })
+  useEffect(() => { if (reveal !== undefined && reveal >= 0) virtualizer.scrollToIndex(reveal) }, [reveal, virtualizer])
   return (
     <div
       {...rest} ref={scroller} style={{ overflowY: 'auto', ...style }}

@@ -11,7 +11,7 @@ using UAssetAPI.UnrealTypes;
 
 /// <summary>
 /// A simplified level: where every saved static mesh stands, with rough shapes.
-/// No lighting, materials, landscape or generated content. Bounded by time, actors and triangles.
+/// No lighting, landscape or generated content. Bounded by time, actors and triangles.
 /// </summary>
 static class LevelReader
 {
@@ -24,25 +24,69 @@ static class LevelReader
         public string? Mesh, Parent, Template;
         public Vector3? Location, Rotation, Scale;
         public List<Matrix4x4> Instances = [];
+        /// <summary>Materials that replace those of the mesh, by slot. An empty entry keeps the mesh's own.</summary>
+        public string?[]? Materials;
     }
     sealed record Template(Dictionary<string, Component> Components, string? Parent);
 
-    public static JObject Read(string map, string[] actorFiles, PackageFolders folders, int seconds)
+    /// <summary>What one revision saved: components by "Actor.Component", and actor labels.</summary>
+    sealed class Revision
+    {
+        public readonly ConcurrentDictionary<string, Component> Components = new();
+        public readonly ConcurrentDictionary<string, string> Labels = new();
+        public readonly ConcurrentDictionary<string, int> Skipped = new();
+        public readonly ConcurrentDictionary<string, Matrix4x4> Worlds = new();
+
+        public Matrix4x4 World(string key, int depth = 0)
+        {
+            if (Worlds.TryGetValue(key, out var saved)) return saved;
+            if (!Components.TryGetValue(key, out var component) || depth > 32) return Matrix4x4.Identity;
+            var local = Local(component);
+            return Worlds[key] = component.Parent is { } parent && parent != key ? local * World(parent, depth + 1) : local;
+        }
+
+        public Matrix4x4[] Places(string key)
+        {
+            var component = Components[key]; var world = World(key);
+            return component.Type.Contains("Instanced") ? component.Instances.Select(instance => instance * world).ToArray() : [world];
+        }
+    }
+    const byte Before = 1, After = 2;
+    /// <summary>One component with one mesh, in the revisions that have it.</summary>
+    sealed record Placed(string Key, string Mesh, byte Sides);
+
+    /// <summary>
+    /// Actor files prefixed with "1" and a tab belong to the earlier revision only, "2" to the later one; others to both.
+    /// With an earlier map, every placement says which revisions have it, so a viewer can switch between them.
+    /// With `surfaces`, meshes carry texture coordinates and every placement says which materials it wears.
+    /// </summary>
+    public static JObject Read(string map, string? earlier, string[] actorFiles, PackageFolders folders, int seconds, bool surfaces)
     {
         var clock = Stopwatch.StartNew();
         bool Late(double share = 1) => clock.Elapsed.TotalSeconds > seconds * share;
-        var components = new ConcurrentDictionary<string, Component>();
-        var actors = new ConcurrentDictionary<string, string>();
-        var skipped = new ConcurrentDictionary<string, int>();
+        Revision before = new(), after = new();
         int read = 0, failed = 0;
-        void Load(string file)
+        void Load(string file, byte sides)
         {
-            try { Collect(MeshReader.Open(file), components, actors, skipped); Interlocked.Increment(ref read); }
+            try
+            {
+                var asset = MeshReader.Open(file);
+                // Both revisions hold the same component objects when they share a file.
+                Collect(asset, (sides & After) != 0 ? after : before, (sides & After) != 0 && (sides & Before) != 0 ? before : null);
+                Interlocked.Increment(ref read);
+            }
             catch (Exception) { Interlocked.Increment(ref failed); }
         }
         // The map comes first: it also initializes the reader's shared tables on one thread.
-        Load(map);
-        Parallel.ForEach(actorFiles, Workers, (file, state) => { if (Late(.6)) state.Stop(); else Load(file); });
+        Load(map, After);
+        if (earlier != null) Load(earlier, Before);
+        Parallel.ForEach(actorFiles, Workers, (file, state) =>
+        {
+            if (Late(.6)) { state.Stop(); return; }
+            var own = file.Length > 2 && file[1] == '\t';
+            var sides = own ? (byte)(file[0] - '0') : (byte)(Before | After);
+            Load(own ? file[2..] : file, earlier == null ? After : sides);
+        });
         var actorTime = clock.ElapsedMilliseconds;
 
         string? Locate(string package) => folders.Locate(package);
@@ -60,60 +104,92 @@ static class LevelReader
             }
             return found;
         }
-        Parallel.ForEach(components.Values, Workers, component =>
+        Parallel.ForEach(before.Components.Values.Concat(after.Components.Values).Distinct(), Workers, component =>
         {
             if (component.Template != null && Inherited(component.Template, component.Name) is { } value) Fill(component, value);
         });
 
-        var worlds = new ConcurrentDictionary<string, Matrix4x4>();
-        Matrix4x4 World(string key, int depth)
+        IEnumerable<Placed> Split(string key)
         {
-            if (worlds.TryGetValue(key, out var saved)) return saved;
-            if (!components.TryGetValue(key, out var component) || depth > 32) return Matrix4x4.Identity;
-            var local = Local(component);
-            return worlds[key] = component.Parent is { } parent && parent != key ? local * World(parent, depth + 1) : local;
+            string? was = before.Components.GetValueOrDefault(key)?.Mesh, now = after.Components.GetValueOrDefault(key)?.Mesh;
+            if (was != null && was == now) { yield return new(key, now, Before | After); yield break; }
+            if (now != null) yield return new(key, now, After);
+            if (was != null) yield return new(key, was, Before);
         }
-        var groups = components.Where(entry => entry.Value.Mesh != null).GroupBy(entry => entry.Value.Mesh!).ToArray();
-        var shapes = new ConcurrentDictionary<string, (MeshReader.Mesh Mesh, bool Exact)>();
+        var groups = after.Components.Keys.Concat(before.Components.Keys.Where(key => !after.Components.ContainsKey(key))).SelectMany(Split).GroupBy(entry => entry.Mesh).ToArray();
+        var shapes = new ConcurrentDictionary<string, (MeshReader.Mesh Mesh, bool Exact, List<(string Name, string Imported, string? Package)> Slots)>();
         // Every placement should appear: crowded levels get rougher shapes, rare meshes keep detail.
-        static int Uses(IEnumerable<KeyValuePair<string, Component>> group) => group.Sum(entry => entry.Value.Type.Contains("Instanced") ? entry.Value.Instances.Count : 1);
+        int Uses(IEnumerable<Placed> group) => group.Sum(entry => ((entry.Sides & After) != 0 ? after : before).Components[entry.Key] is var component && component.Type.Contains("Instanced") ? component.Instances.Count : 1);
         var total = Math.Max(1, groups.Sum(Uses));
         int Detail(int uses) => Math.Clamp(Math.Max(MaxTriangles / total, MaxTriangles / 100 / Math.Max(1, uses)), 60, MeshTriangles);
         // Read the most used shapes first in case time runs out.
         Parallel.ForEach(Partitioner.Create(groups.OrderByDescending(group => group.Count()).ToArray(), true), Workers, group =>
         {
-            MeshReader.Mesh? mesh = null;
-            try { if (!Late() && Locate(group.Key) is { } file) mesh = MeshReader.Read(file, Detail(Uses(group)), true).FirstOrDefault(); }
+            MeshReader.Mesh? mesh = null; List<(string Name, string Imported, string? Package)> slots = [];
+            try { if (!Late() && Locate(group.Key) is { } file) {
+                mesh = MeshReader.Read(file, Detail(Uses(group)), true, surfaces).FirstOrDefault();
+                if (surfaces && mesh?.Uvs != null) slots = MaterialReader.Slots(file);
+            } }
             catch (Exception) { }
-            shapes[group.Key] = mesh == null ? (Cube, false) : (mesh, true);
+            shapes[group.Key] = mesh == null ? (Cube, false, []) : (mesh, true, slots);
         });
 
         var names = new List<string>(); var ids = new Dictionary<string, int>(); var meshes = new JArray();
+        var packages = new List<string>(); var packageIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int Material(string? package) { if (package == null) return -1; if (!packageIds.TryGetValue(package, out var id)) { packageIds[package] = id = packages.Count; packages.Add(package); } return id; }
         int placements = 0, unknown = 0, omitted = 0; long triangles = 0;
         foreach (var group in groups.OrderByDescending(group => group.Count()))
         {
-            var (mesh, exact) = shapes[group.Key];
-            var matrices = new List<float>(); var owners = new List<int>();
-            foreach (var (key, component) in group)
+            var (mesh, exact, slots) = shapes[group.Key];
+            // Each distinct set of materials is a look; a placement can change its look without moving.
+            var looks = new List<int[]>(); var lookIds = new Dictionary<string, int>(); var worn = new List<int>(); var wornBefore = new List<int>();
+            int Look(Component component)
             {
-                var world = World(key, 0);
-                if (!ids.TryGetValue(component.Actor, out var id)) { ids[component.Actor] = id = names.Count; names.Add(component.Actor); }
-                foreach (var placement in component.Type.Contains("Instanced") ? component.Instances.Select(instance => instance * world) : [world])
+                var look = slots.Select((slot, index) => Material(component.Materials?.ElementAtOrDefault(index) ?? slot.Package)).ToArray(); var id = string.Join(',', look);
+                if (!lookIds.TryGetValue(id, out var found)) { lookIds[id] = found = looks.Count; looks.Add(look); }
+                return found;
+            }
+            var matrices = new List<float>(); var owners = new List<int>(); var revisions = new List<byte>();
+            foreach (var (key, _, sides) in group)
+            {
+                var actor = key[..key.IndexOf('.')];
+                if (!ids.TryGetValue(actor, out var id)) { ids[actor] = id = names.Count; names.Add(actor); }
+                Matrix4x4[] was = (sides & Before) != 0 ? before.Places(key) : [], now = (sides & After) != 0 ? after.Places(key) : [];
+                int lookNow = slots.Count > 0 && (sides & After) != 0 ? Look(after.Components[key]) : -1, lookWas = slots.Count > 0 && (sides & Before) != 0 ? Look(before.Components[key]) : lookNow;
+                if ((sides & After) == 0) lookNow = lookWas;
+                // An instance that did not move is stored once for both revisions.
+                var places = new List<(Matrix4x4 At, byte Sides)>();
+                for (var i = 0; i < Math.Max(was.Length, now.Length); i++)
+                {
+                    if (i < was.Length && i < now.Length && was[i] == now[i]) { places.Add((now[i], Before | After)); continue; }
+                    if (i < now.Length) places.Add((now[i], After));
+                    if (i < was.Length) places.Add((was[i], Before));
+                }
+                foreach (var (placement, revision) in places)
                 {
                     if (placements >= MaxPlacements || triangles + mesh.Indices.Length / 3 > MaxTriangles * 2L) { omitted++; continue; }
                     placements++; triangles += mesh.Indices.Length / 3; if (!exact) unknown++;
                     matrices.AddRange([placement.M11, placement.M12, placement.M13, placement.M14, placement.M21, placement.M22, placement.M23, placement.M24, placement.M31, placement.M32, placement.M33, placement.M34, placement.M41, placement.M42, placement.M43, placement.M44]);
-                    owners.Add(id);
+                    owners.Add(id); revisions.Add(revision); worn.Add(lookNow); wornBefore.Add(lookWas);
                 }
             }
             if (owners.Count == 0) continue;
             var json = mesh.ToJson();
             json["name"] = group.Key; json["exact"] = exact; json["matrices"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(matrices.ToArray())); json["actors"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(owners.ToArray()));
+            if (earlier != null && revisions.Any(value => value != (Before | After))) json["sides"] = Convert.ToBase64String(revisions.ToArray());
+            if (slots.Count > 0)
+            {
+                json["uvs"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(mesh.Uvs)); json["slots"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(MeshReader.TriangleSlots(mesh, slots)));
+                json["looks"] = new JArray(looks.Select(look => new JArray(look))); json["look"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(worn.ToArray()));
+                if (!worn.SequenceEqual(wornBefore)) json["lookBefore"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(wornBefore.ToArray()));
+            }
             meshes.Add(json);
         }
-        return new JObject { ["schemaVersion"] = 1, ["meshes"] = meshes, ["actors"] = new JArray(names.Select(name => new JObject { ["id"] = name, ["label"] = actors.GetValueOrDefault(name) ?? name })),
-            ["stats"] = new JObject { ["placements"] = placements, ["placeholders"] = unknown, ["omitted"] = omitted, ["triangles"] = triangles, ["packages"] = read, ["totalPackages"] = actorFiles.Length + 1, ["failed"] = failed, ["actorMs"] = actorTime, ["totalMs"] = clock.ElapsedMilliseconds },
-            ["skipped"] = JObject.FromObject(skipped.OrderByDescending(entry => entry.Value).Take(12).ToDictionary(entry => entry.Key, entry => entry.Value)) };
+        var result = new JObject { ["schemaVersion"] = 1, ["meshes"] = meshes, ["actors"] = new JArray(names.Select(name => new JObject { ["id"] = name, ["label"] = after.Labels.GetValueOrDefault(name) ?? before.Labels.GetValueOrDefault(name) ?? name })),
+            ["stats"] = new JObject { ["placements"] = placements, ["placeholders"] = unknown, ["omitted"] = omitted, ["triangles"] = triangles, ["packages"] = read, ["totalPackages"] = actorFiles.Length + (earlier == null ? 1 : 2), ["failed"] = failed, ["actorMs"] = actorTime, ["totalMs"] = clock.ElapsedMilliseconds },
+            ["skipped"] = JObject.FromObject(before.Skipped.Where(entry => !after.Skipped.ContainsKey(entry.Key)).Concat(after.Skipped).OrderByDescending(entry => entry.Value).Take(12).ToDictionary(entry => entry.Key, entry => entry.Value)) };
+        if (surfaces) result["materials"] = new JArray(packages);
+        return result;
     }
 
     /// <summary>One-metre placeholder where a shape cannot be read.</summary>
@@ -122,7 +198,7 @@ static class LevelReader
 
     static void Fill(Component target, Component from)
     {
-        target.Mesh ??= from.Mesh; target.Location ??= from.Location; target.Rotation ??= from.Rotation; target.Scale ??= from.Scale;
+        target.Mesh ??= from.Mesh; target.Location ??= from.Location; target.Rotation ??= from.Rotation; target.Scale ??= from.Scale; target.Materials ??= from.Materials;
         if (target.Instances.Count == 0) target.Instances = from.Instances;
     }
 
@@ -137,7 +213,7 @@ static class LevelReader
         return matrix;
     }
 
-    static void Collect(UAsset asset, ConcurrentDictionary<string, Component> components, ConcurrentDictionary<string, string> actors, ConcurrentDictionary<string, int> skipped)
+    static void Collect(UAsset asset, Revision revision, Revision? other)
     {
         foreach (var export in asset.Exports.OfType<NormalExport>())
         {
@@ -146,8 +222,8 @@ static class LevelReader
             var type = export.GetExportClassType().ToString();
             if (!path.Contains('.'))
             {
-                if (export["ActorLabel"] is StrPropertyData label && label.Value != null) actors[path] = label.Value.ToString();
-                if (type is "Landscape" or "LandscapeStreamingProxy" or "LevelInstance" or "PackedLevelActor" or "Brush" or "InstancedFoliageActor") skipped.AddOrUpdate(type, 1, (_, count) => count + 1);
+                if (export["ActorLabel"] is StrPropertyData label && label.Value != null) { revision.Labels[path] = label.Value.ToString(); if (other != null) other.Labels[path] = label.Value.ToString(); }
+                if (type is "Landscape" or "LandscapeStreamingProxy" or "LevelInstance" or "PackedLevelActor" or "Brush" or "InstancedFoliageActor") revision.Skipped.AddOrUpdate(type, 1, (_, count) => count + 1);
                 continue;
             }
             // Only direct components: anything deeper is a sub-object.
@@ -156,7 +232,7 @@ static class LevelReader
             component.Name = path[(path.IndexOf('.') + 1)..];
             var owner = export.OuterIndex.IsExport() ? export.OuterIndex.ToExport(asset) : null;
             if (owner != null && owner.ClassIndex.IsImport()) component.Template = Package(asset, owner.ClassIndex);
-            components[path] = component;
+            revision.Components[path] = component; if (other != null) other.Components[path] = component;
         }
     }
 
@@ -170,6 +246,7 @@ static class LevelReader
             component.Parent = parent.Value.IsExport() ? Key(asset, parent.Value.ToExport(asset).ObjectName.ToString(), parent.Value.ToExport(asset).OuterIndex, out _) : Key(asset, parent.Value.ToImport(asset).ObjectName.ToString(), parent.Value.ToImport(asset).OuterIndex, out _);
         component.Location = Vector(export["RelativeLocation"]); component.Scale = Vector(export["RelativeScale3D"]);
         if (export["RelativeRotation"] is StructPropertyData { Value: [RotatorPropertyData angle, ..] }) component.Rotation = new((float)angle.Value.Pitch, (float)angle.Value.Yaw, (float)angle.Value.Roll);
+        if (export["OverrideMaterials"] is ArrayPropertyData materials) component.Materials = materials.Value.Select(entry => entry is ObjectPropertyData { Value: { } link } && link.IsImport() ? Package(asset, link) : null).ToArray();
         if (type.Contains("Instanced")) component.Instances = Instances(export.Extras);
         return component;
     }

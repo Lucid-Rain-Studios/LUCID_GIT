@@ -42,10 +42,14 @@ export function flyControls(camera: THREE.PerspectiveCamera, controls: OrbitCont
     element.focus({ preventScroll: true })
     if (event.button !== 2) return
     looking = event.pointerId; last = [event.clientX, event.clientY]; element.setPointerCapture(event.pointerId); element.style.cursor = 'none'
+    // Locking lets the view keep turning past the screen edge. Without it, capture still works up to the edge.
+    try { void Promise.resolve(element.requestPointerLock()).then(() => { if (looking === null) unlock() }, () => {}) } catch { /* Capture is enough. */ }
   }
   const pointermove = (event: PointerEvent) => {
     if (looking !== event.pointerId) return
-    const x = event.clientX - last[0], y = event.clientY - last[1]; last = [event.clientX, event.clientY]
+    // With another button also down, releasing the right one arrives as a move.
+    if (!(event.buttons & 2)) { release(); return }
+    const locked = document.pointerLockElement === element, x = locked ? event.movementX : event.clientX - last[0], y = locked ? event.movementY : event.clientY - last[1]; last = [event.clientX, event.clientY]
     if (!x && !y) return
     const distance = Math.max(1, camera.position.distanceTo(controls.target))
     camera.getWorldDirection(ahead)
@@ -54,7 +58,12 @@ export function flyControls(camera: THREE.PerspectiveCamera, controls: OrbitCont
     // Orbiting later turns around whatever is ahead now.
     controls.target.copy(camera.position).addScaledVector(ahead, distance); camera.lookAt(controls.target); options.draw()
   }
-  const release = (event: PointerEvent) => { if (looking !== event.pointerId) return; looking = null; element.style.cursor = ''; if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId) }
+  const unlock = () => { if (document.pointerLockElement === element) document.exitPointerLock() }
+  const release = () => { if (looking === null) return; const id = looking; looking = null; element.style.cursor = ''; if (element.hasPointerCapture(id)) element.releasePointerCapture(id); unlock() }
+  const lifted = (event: PointerEvent) => { if (looking === event.pointerId) release() }
+  // Escape ends the lock, and with it the look.
+  const lockchange = () => { if (document.pointerLockElement !== element) release() }
+  const blur = () => { stop(); release() }
   const wheel = (event: WheelEvent) => {
     event.preventDefault()
     const amount = -Math.max(-1, Math.min(1, event.deltaY / 100))
@@ -66,13 +75,13 @@ export function flyControls(camera: THREE.PerspectiveCamera, controls: OrbitCont
     else { camera.position.addScaledVector(ahead, step); options.draw() }
   }
   const menu = (event: Event) => event.preventDefault()
-  element.addEventListener('keydown', keydown); window.addEventListener('keyup', keyup); element.addEventListener('blur', stop); window.addEventListener('blur', stop)
-  element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointermove', pointermove); element.addEventListener('pointerup', release); element.addEventListener('pointercancel', release)
+  element.addEventListener('keydown', keydown); window.addEventListener('keyup', keyup); element.addEventListener('blur', stop); window.addEventListener('blur', blur); document.addEventListener('pointerlockchange', lockchange)
+  element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointermove', pointermove); element.addEventListener('pointerup', lifted); element.addEventListener('pointercancel', lifted)
   element.addEventListener('wheel', wheel, { passive: false }); element.addEventListener('contextmenu', menu)
   return () => {
-    stop(); element.style.cursor = ''
-    element.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup); element.removeEventListener('blur', stop); window.removeEventListener('blur', stop)
-    element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointermove', pointermove); element.removeEventListener('pointerup', release); element.removeEventListener('pointercancel', release)
+    document.removeEventListener('pointerlockchange', lockchange); blur()
+    element.removeEventListener('keydown', keydown); window.removeEventListener('keyup', keyup); element.removeEventListener('blur', stop); window.removeEventListener('blur', blur)
+    element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointermove', pointermove); element.removeEventListener('pointerup', lifted); element.removeEventListener('pointercancel', lifted)
     element.removeEventListener('wheel', wheel); element.removeEventListener('contextmenu', menu)
   }
 }

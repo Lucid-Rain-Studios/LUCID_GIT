@@ -4,6 +4,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { BlueprintReaderWorker } from './BlueprintReaderWorker'
 import { assetDiffService } from './AssetDiffService'
+import { fastGeometryService, type LevelActorChange } from './FastGeometryService'
 import { nativeMeshService } from './NativeMeshService'
 import { nativeSceneService } from './NativeSceneService'
 import { captureSceneSnapshot } from './SceneSnapshot'
@@ -12,7 +13,7 @@ import { execSafe, withGitTimeout } from '../util/dugite-exec'
 import { owningMapCandidate } from '../util/external-actors'
 import { confirmsMapOwnership, discoverExternalActors, emptyExternalReview, estimatedCaptureBytes, mutableActorStamp } from './ExternalActorReview'
 import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
-import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide } from '../blueprintTypes'
+import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide, LevelOverview, LevelRequest } from '../blueprintTypes'
 
 /** Names this work in "repository is busy" messages and logs. */
 const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>): Promise<T> =>
@@ -155,6 +156,47 @@ export class BlueprintRevisionService {
       }
       return { left: transfer(left), right: transfer(right), ...(Object.keys(owningMaps).length ? { owningMaps } : {}), ...(externalActors ? { externalActors: { ...externalActors, packages: externalActors.packages.map(p => ({ left: transfer(p.left), right: transfer(p.right) })) } } : {}) }
     }, req.nativeScene ? 1500_000 : req.nativeGeometry ? 300_000 : 120_000, 'Blueprint revision read')
+  }
+
+  /** Both compared revisions of a level in one simplified 3D model, so a viewer can switch between them at once. */
+  async level(repoPath: string, req: LevelRequest, signal?: AbortSignal): Promise<LevelOverview> {
+    if (this.stopping) throw new Error('Blueprint reader is shutting down.')
+    if (!req || typeof repoPath !== 'string') throw new Error('Invalid level request.')
+    if (req.externalActors !== undefined && typeof req.externalActors !== 'boolean') throw new Error('Invalid external actor review scope.')
+    if (req.surfaces !== undefined && typeof req.surfaces !== 'boolean') throw new Error('Invalid level request.')
+    const files = [req.oldPath ?? req.filePath, req.filePath], refs = [req.leftRef, req.rightRef]
+    files.forEach(validatePath); refs.forEach(validateRef)
+    const repo = await fs.realpath(repoPath)
+    await fs.mkdir(this.cacheDirectory, { recursive: true })
+    const directory = await fs.mkdtemp(path.join(this.cacheDirectory, 'level-read-'))
+    try {
+      return await withGitTimeout(async () => {
+        const capture = async (file: string, index: number, name: string, limit = MAX_BYTES) => {
+          const snapshot = await withRepoSlot(repo, 'read', () => this.resolveSide(repo, file, refs[index], signal))
+          if ('status' in snapshot) return { copy: undefined, bytes: 0, reason: snapshot.reason }
+          const copy = path.join(directory, name + path.extname(file))
+          const side = await this.loadSide(repo, file, snapshot.resolved, refs[index], snapshot.companionResolved, snapshot.companionIdentity, undefined, limit, signal, false, copy)
+          return side.status === 'ready' ? { copy, bytes: side.sourceBytes ?? 0, reason: undefined } : { copy: undefined, bytes: 0, reason: side.reason }
+        }
+        const [before, after] = await Promise.all([capture(files[0], 0, 'before'), capture(files[1], 1, 'after')])
+        if (signal?.aborted) throw new Error('Level overview cancelled.')
+        if (!before.copy && !after.copy) throw new Error(after.reason ?? before.reason ?? 'This level is absent in both revisions.')
+        const changed: LevelActorChange[] = []
+        if (req.externalActors && before.copy && after.copy) {
+          const manifest = await withRepoSlot(repo, 'read', () => discoverExternalActors(repo, files[0], files[1], refs[0], refs[1], signal))
+          let remaining = 64 * 1024 * 1024
+          for (const [index, entry] of manifest.packages.entries()) {
+            if (signal?.aborted) throw new Error('Level overview cancelled.')
+            if (remaining <= 0) break
+            const was = await capture(entry.leftPath, 0, `actor-${index}-before`, remaining), now = await capture(entry.rightPath, 1, `actor-${index}-after`, remaining)
+            remaining -= was.bytes + now.bytes
+            // An unreadable revision must not look like a removed or added actor.
+            if (!was.reason && !now.reason) changed.push({ paths: [entry.leftPath, entry.rightPath], before: was.copy, after: now.copy })
+          }
+        }
+        return fastGeometryService.level(repo, files[after.copy ? 1 : 0], { before: before.copy, after: after.copy }, changed, signal, req.surfaces)
+      }, 120_000, 'Level overview read')
+    } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
   }
 
   /**

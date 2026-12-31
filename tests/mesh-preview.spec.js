@@ -262,7 +262,7 @@ for(const profile of ['convex','box','sphere','capsule','physics','legacyphysics
   try {
     await page.setViewportSize({ width: 1100,height: 800 }); await page.goto(`http://127.0.0.1:${server.address().port}`)
     await page.getByRole('button',{ name: 'Preview',exact: true }).click()
-    if (!physics) { await expect(page.getByRole('region',{ name: 'Saved collision preview' })).toHaveCount(0); await page.getByRole('button',{name:'Collision',exact:true}).click() }
+    if (!physics) { await expect(page.getByRole('region',{ name: 'Saved collision preview' })).toHaveCount(0); await require('./helpers').chooseOption(page, 'Preview mode', 'Collision') }
     const field = page.getByRole('region',{ name: 'Saved collision preview' })
     if(physics){
       await expect(page.getByRole('region',{name:'Saved physics bodies'})).toContainText('Selected body local coordinates')
@@ -280,19 +280,19 @@ for(const profile of ['convex','box','sphere','capsule','physics','legacyphysics
     const before = await field.locator('polygon').first().getAttribute('points'), box = await field.boundingBox()
     await page.mouse.move(box.x + box.width / 2,box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2 + 50,box.y + box.height / 2 + 20); await page.mouse.up()
     expect(await field.locator('polygon').first().getAttribute('points')).not.toBe(before)
-    await field.focus(); await page.keyboard.press('+'); await expect(page.locator('.uar-mesh .uar-map-tools small')).toHaveText('150%')
+    await field.focus(); await page.keyboard.press('+'); await expect(page.locator('.uar-zoom small')).toHaveText('150%')
     if (physics) { await page.getByRole('button',{ name: 'Wireframe',exact: true }).click(); await expect(field.locator('polygon').first()).toHaveAttribute('fill','none') }
-    await page.locator('.uar-mesh .uar-row').click(); await expect(page.getByRole('region',{ name: 'Saved object details' })).toContainText('BodySetup')
-    await page.getByRole('button',{ name: 'Base',exact: true }).click(); await expect(page.locator('.uar-mesh .uar-map-tools small')).toHaveText('150%')
-    await page.getByRole('button',{ name: 'Contents',exact: true }).click(); await expect(page.getByRole('region', { name: 'Saved mesh metadata' })).toContainText('AggGeom'); await page.getByRole('button', { name: 'All objects', exact: true }).click(); await expect(page.locator('.uar-content .uar-row')).toHaveCount(physics?3:1); await page.getByRole('button',{ name: 'Preview',exact: true }).click(); await expect(page.getByRole('button',{ name: physics ? 'Wireframe' : 'Collision',exact: true })).toHaveAttribute('aria-pressed','true')
-    await page.getByRole('button',{ name: 'Fit collision',exact: true }).click(); await expect(page.locator('.uar-mesh .uar-map-tools small')).toHaveText('100%')
-    await page.mouse.move(box.x + box.width / 2,box.y + box.height / 2); await page.mouse.wheel(0,-70); await expect(page.locator('.uar-mesh .uar-map-tools small')).not.toHaveText('100%')
+    await page.getByText('Collision geometry by revision',{exact:true}).click(); await page.locator('.uar-mesh .uar-row').click(); await page.getByText('Collision geometry by revision',{exact:true}).click(); await expect(page.getByRole('region',{ name: 'Saved object details' })).toContainText('BodySetup')
+    await page.getByRole('button',{ name: 'Base',exact: true }).click(); await expect(page.locator('.uar-zoom small')).toHaveText('150%')
+    await page.getByRole('button',{ name: 'Contents',exact: true }).click(); await expect(page.getByRole('region', { name: 'Saved mesh metadata' })).toContainText('AggGeom'); await page.getByRole('button', { name: 'All objects', exact: true }).click(); await expect(page.locator('.uar-content .uar-row')).toHaveCount(physics?3:1); await page.getByRole('button',{ name: 'Preview',exact: true }).click(); if (physics) await expect(page.getByRole('button',{ name: 'Wireframe',exact: true })).toHaveAttribute('aria-pressed','true'); else await expect(page.getByRole('combobox',{ name: 'Preview mode',exact: true })).toContainText('Collision')
+    await page.getByRole('button',{ name: 'Fit collision',exact: true }).click(); await expect(page.locator('.uar-zoom small')).toHaveText('100%')
+    await page.mouse.move(box.x + box.width / 2,box.y + box.height / 2); await page.mouse.wheel(0,-70); await expect(page.locator('.uar-zoom small')).not.toHaveText('100%')
     await page.screenshot({ path: testInfo.outputPath('mesh-collision-preview.png') })
     await page.setViewportSize({ width: 480,height: 640 }); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     if(physics){
       await page.getByRole('combobox',{name:'Physics body'}).click();await page.getByRole('option',{name:/OtherBody/}).click()
       await expect(page.getByRole('region',{name:'Saved object details'})).toContainText('OtherBody')
-      await expect(page.locator('.uar-mesh .uar-map-tools small')).toHaveText('100%')
+      await expect(page.locator('.uar-zoom small')).toHaveText('100%')
       await page.getByRole('combobox',{name:'Physics body'}).click();await page.getByRole('option',{name:/RemovedBody/}).click()
       await expect(field.locator('polygon')).toHaveCount(256)
       await page.getByRole('button',{name:'Selected',exact:true}).click()
@@ -304,7 +304,7 @@ for(const profile of ['convex','box','sphere','capsule','physics','legacyphysics
       await page.getByRole('button',{name:'Mesh metadata',exact:true}).click()
       await expect(page.getByRole('region',{name:'Saved mesh metadata'})).toContainText('BoneName')
     }
-    expect(await page.evaluate(() => window.calls.length)).toBe(physics ? 1 : 2); if (!physics) { await page.getByRole('button',{name:'Wireframe',exact:true}).click();await expect(field).toHaveCount(0);await expect(page.locator('.uar-mesh')).toContainText('No source geometry available') }
+    expect(await page.evaluate(() => window.calls.length)).toBe(physics ? 1 : 2); if (!physics) { await require('./helpers').chooseOption(page,'Preview mode','Wireframe');await expect(field).toHaveCount(0);await expect(page.locator('.uar-mesh')).toContainText('No source geometry available') }
     expect(errors).toEqual([])
   } finally { await page.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
 })

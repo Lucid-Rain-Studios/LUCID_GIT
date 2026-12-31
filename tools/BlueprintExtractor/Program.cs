@@ -48,7 +48,7 @@ if (args.Length == 1 && args[0] == "--worker")
             {
                 if (request.Value<string>("library") is { Length: > 0 } library) MeshReader.UseLibrary(library);
                 response = new JObject { ["id"] = id, ["document"] = geometry == "level"
-                    ? LevelReader.Read(Need("file"), File.ReadAllLines(Need("list")), Folders(), Math.Clamp(request.Value<int>("seconds"), 1, 20))
+                    ? LevelReader.Read(Need("file"), request.Value<string>("before"), File.ReadAllLines(Need("list")), Folders(), Math.Clamp(request.Value<int>("seconds"), 1, 20), request.Value<bool>("surfaces"))
                     : geometry == "materials"
                     ? MaterialReader.Read(request["packages"]!.Values<string>().OfType<string>().Take(64).ToArray(), Folders(), Math.Clamp(request.Value<int>("size"), 64, 2048))
                     : MeshReader.Surface(Need("file"), Math.Clamp(request.Value<int>("maxTriangles"), 0, 500_000)) };

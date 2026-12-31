@@ -3,6 +3,7 @@ import type { UnrealAssetObject } from '../../../electron/blueprintTypes'
 import { initialMeshCamera, type MeshCamera } from '../../lib/meshReview'
 import { BlueprintChoice } from './BlueprintChoice'
 import { MeshPreview } from './MeshPreview'
+import { PreviewTools } from './PreviewToolbar'
 
 /** One captured body at a time: no implicit bone transforms or skeleton assembly. */
 export function PhysicsAssetPreview({ objects, allObjects, camera, onCamera, selected, onSelect, labels, single }: {
@@ -18,15 +19,15 @@ export function PhysicsAssetPreview({ objects, allObjects, camera, onCamera, sel
   const choices = bodies.slice(0, 1000)
   if (body && !choices.includes(body)) choices[999] = body
   const current = sides[allObjects.indexOf(objects)] ?? []
-  return <section aria-label="Saved physics bodies">
-    <p className="uar-caption">Inspect saved collision for one body. Constraints and simulation settings remain saved fields in Contents; this preview does not simulate physics.</p>
+  return <section className="uar-fill" aria-label="Saved physics bodies">
     {body ? <>
-      <BlueprintChoice id="uar-physics-body" label="Physics body" value={body.path} items={choices.map(object => ({ value: object.path, name: object.name, detail: typeof object.properties.BoneName === 'string' ? object.properties.BoneName : 'Bone unknown', title: object.path }))} onChange={path => {
+      <PreviewTools><BlueprintChoice id="uar-physics-body" label="Physics body" value={body.path} items={choices.map(object => ({ value: object.path, name: object.name, detail: typeof object.properties.BoneName === 'string' ? object.properties.BoneName : 'Bone unknown', title: object.path }))} onChange={path => {
         const target = bodies.find(object => object.path === path)
         if (target) { onSelect(target); onCamera(initialMeshCamera) }
-      }}/>
+      }}/></PreviewTools>
       {bodies.length > 1000 && <p className="uar-warning">Body selector limited to 1,000 entries. All objects retains the remaining saved inventory.</p>}
       <MeshPreview objects={current} allObjects={sides} camera={camera} onCamera={onCamera} selected={selected} onSelect={onSelect} labels={labels} single={single} boneLocal/>
+      <p className="uar-caption">Constraints and simulation settings are listed in Contents.</p>
     </> : <p className="uar-empty">No saved body setup is available in this revision.</p>}
   </section>
 }

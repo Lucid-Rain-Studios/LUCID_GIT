@@ -29,3 +29,12 @@ export function mapVisiblePositions(points: ReturnType<typeof mapPositions>, opt
   if (selected && !visible.includes(selected)) visible[visible.length - 1] = selected
   return { visible, total: matching.length, omitted: matching.length - visible.length }
 }
+
+export type ChangeFilter = 'all' | 'changes' | 'added' | 'modified' | 'removed'
+export const changeFilters: Array<{ value: ChangeFilter; name: string }> = [
+  { value: 'all', name: 'Show everything' }, { value: 'changes', name: 'All changes' }, { value: 'added', name: 'Added' }, { value: 'modified', name: 'Changed' }, { value: 'removed', name: 'Removed' },
+]
+export const passesFilter = (filter: ChangeFilter, kind?: string) => filter === 'all' || (filter === 'changes' ? !!kind : kind === filter)
+export function filterCounts(kinds: Array<string | undefined>): Record<ChangeFilter, number> {
+  return Object.fromEntries(changeFilters.map(({ value }) => [value, kinds.filter(kind => passesFilter(value, kind)).length])) as Record<ChangeFilter, number>
+}

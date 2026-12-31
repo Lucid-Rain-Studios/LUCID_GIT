@@ -10,6 +10,8 @@ import { ueHeadlessService } from './UEHeadlessService'
 const MAX_PREVIEW_TRIANGLES = 150_000, MAX_TOTAL_VERTICES = 250_000, MAX_TOTAL_TRIANGLES = 500_000
 const MAX_ACTOR_FILES = 20_000
 
+/** An actor package that differs between the compared revisions: its repository paths and captured copies. */
+export interface LevelActorChange { paths: string[]; before?: string; after?: string }
 interface ReaderMesh { vertexCount: number; triangleCount: number; simplified: boolean; sourceTriangles: number; positions: string; indices: string; uvs?: string; slots?: string }
 
 /**
@@ -45,36 +47,41 @@ export class FastGeometryService {
       }) }
   }
 
-  /** Rough 3D overview of the level files that are on disk now. */
-  async level(repo: string, file: string): Promise<LevelOverview> {
+  /**
+   * Rough 3D overview of a level as one or two captured map files saved it.
+   * Meshes, and actors in their own files unless `changed` replaces them, come from the files on disk.
+   */
+  async level(repo: string, file: string, maps: { before?: string; after?: string }, changed: LevelActorChange[] = [], signal?: AbortSignal, surfaces = false): Promise<LevelOverview> {
     const map = file.replace(/\\/g, '/'), content = /^((?:.*\/)?Content\/)(.+)\.umap$/i.exec(map)
     if (!content || map.split('/').includes('..')) throw new Error('3D overview needs a level under a Content folder.')
-    const root = path.join(repo, content[1]), absolute = await fs.realpath(path.join(repo, map)).catch(() => null)
-    if (!absolute) throw new Error('This level is not in the working folder. The 3D overview reads the files on disk.')
-    if (path.relative(await fs.realpath(repo), absolute).startsWith('..')) throw new Error('The level leaves the repository.')
+    const root = path.join(repo, content[1]), shown = maps.after ?? maps.before
+    if (!shown) throw new Error('This level could not be read in either revision.')
     const found = await this.library('')
     if (!found) throw new Error('3D overview needs an installed Unreal Engine 5 to unpack mesh data.')
     const folder = path.join(root, '__ExternalActors__', content[2])
+    const replaced = new Set(changed.flatMap(item => item.paths.map(name => path.normalize(path.join(repo, name)).toLowerCase())))
     const actors = (await fs.readdir(folder, { recursive: true, withFileTypes: true }).catch(() => []))
-      .filter(entry => entry.isFile() && /\.uasset$/i.test(entry.name)).slice(0, MAX_ACTOR_FILES).map(entry => path.join(entry.parentPath, entry.name)).sort()
+      .filter(entry => entry.isFile() && /\.uasset$/i.test(entry.name)).slice(0, MAX_ACTOR_FILES).map(entry => path.join(entry.parentPath, entry.name)).filter(name => !replaced.has(path.normalize(name).toLowerCase())).sort()
+    for (const item of changed) { if (item.before) actors.push('1\t' + item.before); if (item.after) actors.push('2\t' + item.after) }
     const mounts = await this.mounts(root, found.engine)
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lucid-git-level-'))
     try {
       const list = path.join(directory, 'actors.txt')
       await fs.writeFile(list, actors.join('\n'))
-      return await this.run<LevelOverview>({ geometry: 'level', library: found.library, list, mounts, seconds: 8 }, absolute)
+      return await this.run<LevelOverview>({ geometry: 'level', library: found.library, list, mounts, seconds: surfaces ? 12 : 8, ...(surfaces ? { surfaces } : {}), ...(maps.after && maps.before ? { before: maps.before } : {}) }, shown, signal)
     } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
   }
 
   /** Base color of materials on disk now, for a mesh stored anywhere in the same project. */
-  async materials(repo: string, file: string, packages: string[]): Promise<MeshMaterials> {
+  async materials(repo: string, file: string, packages: string[], size?: number): Promise<MeshMaterials> {
     const mesh = file.replace(/\\/g, '/'), project = /^((?:.*?\/)?)(?:Content|Plugins)\//i.exec(mesh)
     if (!project || mesh.split('/').includes('..')) throw new Error('Materials need a mesh inside an Unreal project.')
     if (!Array.isArray(packages) || !packages.length || packages.length > 64 || packages.some(item => typeof item !== 'string' || item.length > 1024 || !/^\/[^/]/.test(item) || item.split('/').includes('..'))) throw new Error('Invalid material list.')
+    if (size !== undefined && (!Number.isInteger(size) || size < 64 || size > 1024)) throw new Error('Invalid texture size.')
     const found = await this.library('')
     if (!found) throw new Error('Materials need an installed Unreal Engine 5 to unpack texture data.')
     const root = path.join(repo, project[1], 'Content')
-    return this.run<MeshMaterials>({ geometry: 'materials', library: found.library, packages, mounts: await this.mounts(root, found.engine), size: packages.length > 6 ? 512 : 1024 }, root)
+    return this.run<MeshMaterials>({ geometry: 'materials', library: found.library, packages, mounts: await this.mounts(root, found.engine), size: size ?? (packages.length > 6 ? 512 : 1024) }, root)
   }
 
   /** Folders behind /Game, /Engine and each project plugin. */
@@ -94,7 +101,10 @@ export class FastGeometryService {
   private run<T>(options: Record<string, unknown>, file: string, signal?: AbortSignal): Promise<T> {
     const job = this.queue.then(async () => {
       if (this.stopping || signal?.aborted) throw new Error('Asset preview cancelled.')
-      return JSON.parse(await this.reader.read(this.helperDirectory, file, false, options)) as T
+      // Only one read runs at a time, so stopping the reader ends exactly this one.
+      const stop = () => this.reader.stop()
+      signal?.addEventListener('abort', stop, { once: true })
+      try { return JSON.parse(await this.reader.read(this.helperDirectory, file, false, options)) as T } finally { signal?.removeEventListener('abort', stop) }
     })
     this.queue = job.catch(() => {})
     return job
