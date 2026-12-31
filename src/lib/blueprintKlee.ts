@@ -1,16 +1,22 @@
 export interface BlueprintCamera { x: number; y: number; zoom: number }
+export interface BlueprintArea { x: number; y: number; width: number; height: number }
+export interface BlueprintHover { text: string; x: number; y: number }
 export interface KleeCanvas {
   setCamera(camera: BlueprintCamera, notify?: boolean): void
   getCamera(): BlueprintCamera
-  fit(): void
-  bounds(): { x: number; y: number; width: number; height: number }
-  select(id: string, focus?: boolean): void
+  /** Show an area, or the whole graph, without enlarging past 100%. */
+  fit(area?: BlueprintArea): void
+  /** Center areas at a readable zoom; the first wins when they are too far apart. */
+  reveal(areas: BlueprintArea[]): void
+  bounds(): BlueprintArea
+  nodeBounds(id: string): BlueprintArea | undefined
+  select(id: string): void
   setChanges(changes: Record<string, string>): void
   setWireChanges(changes: Record<string, 'added' | 'removed' | 'modified'>): void
   destroy(): void
 }
 interface KleeModule {
-  createKleeCanvas(canvas: HTMLCanvasElement, text: string, options: { camera?: BlueprintCamera; changes: Record<string, string>; wireChanges?: Record<string, 'added' | 'removed' | 'modified'>; onCamera(camera: BlueprintCamera): void; onSelect(id: string): void }): KleeCanvas
+  createKleeCanvas(canvas: HTMLCanvasElement, text: string, options: { titles?: Record<string, string>; camera?: BlueprintCamera; changes: Record<string, string>; wireChanges?: Record<string, 'added' | 'removed' | 'modified'>; onCamera(camera: BlueprintCamera): void; onSelect(id: string): void; onHover?(hover: BlueprintHover | null): void }): KleeCanvas
 }
 let loading: Promise<KleeModule> | undefined
 // Start the shared import during asset IO. The canvas still reports failures

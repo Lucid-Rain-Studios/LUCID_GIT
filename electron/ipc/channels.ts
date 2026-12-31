@@ -192,6 +192,8 @@ export const CHANNELS = {
   BLUEPRINT_COMPARE:       'asset:blueprint-compare',
   BLUEPRINT_CANCEL:        'asset:blueprint-cancel',
   BLUEPRINT_STAMP:         'asset:blueprint-stamp',
+  LEVEL_OVERVIEW:          'asset:level-overview',
+  MESH_MATERIALS:          'asset:mesh-materials',
   NATIVE_SCENE_READ:       'asset:native-scene-read',
   ASSET_RENDER_THUMBNAIL:  'asset:render-thumbnail',
   ASSET_EXTRACT_METADATA:  'asset:extract-metadata',

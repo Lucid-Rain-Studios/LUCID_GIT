@@ -139,7 +139,10 @@ test('LG-017 partially staged MM file appears independently in both sections', (
   expect(rows.map(r => r.staged)).toEqual([true, false])
 })
 
-test('LG-077 release build checks renderer types before emitting the main process', () => {
+test('LG-077 release build fails when renderer types do not check', () => {
   const pkg = require('../package.json')
-  expect(pkg.scripts.build.split(' && ')[0]).toBe('tsc --noEmit')
+  // The checks run beside the bundler; a type error must still stop and fail the build.
+  expect(pkg.scripts.build).toBe('npm run build:app')
+  expect(pkg.scripts['build:app']).toMatch(/^concurrently .*--kill-others-on-fail/)
+  expect(pkg.scripts['build:app']).toContain('"tsc --noEmit"')
 })

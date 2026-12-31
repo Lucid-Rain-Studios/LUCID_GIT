@@ -1,22 +1,26 @@
 import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { Loader2 } from 'lucide-react'
 import type { NativeMeshGeometry, UnrealAssetObject } from '../../../electron/blueprintTypes'
+import type { MeshSurface } from '../../lib/meshSurface'
 import { collisionBounds, collisionHulls, sourceMeshHulls, initialMeshCamera, type MeshCamera, type Vertex } from '../../lib/meshReview'
 
+const TexturedMeshCanvas = lazy(() => import('./TexturedMeshCanvas').then(module => ({ default: module.TexturedMeshCanvas })))
 const SourceMeshCanvas = lazy(() => import('./SourceMeshCanvas').then(module => ({ default: module.SourceMeshCanvas })))
 
 /** CPU/SVG captured geometry; bounded, read-only, no dependency reads or GPU resources. */
-export function MeshPreview({ objects, allObjects, camera, onCamera, selected, onSelect, labels = { left: 'Base', right: 'Selected' }, single = false, boneLocal = false, nativeSides, lod = 0, showWireframeControl = true, loading = false }: {
+export function MeshPreview({ objects, allObjects, camera, onCamera, selected, onSelect, labels = { left: 'Base', right: 'Selected' }, single = false, boneLocal = false, nativeSides, lod = 0, showWireframeControl = true, loading = false, surface }: {
   objects: UnrealAssetObject[]; allObjects: UnrealAssetObject[][]; camera: MeshCamera; onCamera(camera: MeshCamera): void
   selected?: string; onSelect(object: UnrealAssetObject): void
   labels?: { left: string; right: string }; single?: boolean; boneLocal?: boolean
-  nativeSides?: Array<NativeMeshGeometry | undefined>; lod?: number; showWireframeControl?: boolean; loading?: boolean
+  nativeSides?: Array<NativeMeshGeometry | undefined>; lod?: number; showWireframeControl?: boolean; loading?: boolean; surface?: MeshSurface
 }) {
   const sides = useMemo(() => allObjects.map((objects, index) => nativeSides ? sourceMeshHulls(objects, nativeSides[index], lod) : collisionHulls(objects, boneLocal)), [allObjects, boneLocal, nativeSides, lod])
   const decoded = useMemo(() => sides[allObjects.indexOf(objects)] ?? (nativeSides ? sourceMeshHulls(objects, undefined, lod) : collisionHulls(objects, boneLocal)), [objects, allObjects, sides, boneLocal, nativeSides, lod])
   const savedBounds = useMemo(() => collisionBounds(decoded.hulls), [decoded])
   const bounds = useMemo(() => collisionBounds(sides.flatMap(side => side.hulls)), [sides])
-  const gpu = !!nativeSides && (decoded.vertices > 20000 || decoded.triangles > 10000)
+  const textured = surface && nativeSides && !camera.wireframe && decoded.hulls.length === 1 ? surface : undefined
+  const plain = textured?.materials.filter(item => !item.texture && !item.color) ?? []
+  const gpu = !!nativeSides && (!!textured || decoded.vertices > 20000 || decoded.triangles > 10000)
   const topology = useMemo(() => nativeSides && !gpu ? decoded.hulls.map(hull => {
     const edges = new Map<string, [number, number]>()
     for (let i = 0; i < hull.indices.length; i += 3) {
@@ -53,7 +57,7 @@ export function MeshPreview({ objects, allObjects, camera, onCamera, selected, o
   })
   if (loading && nativeSides && !decoded.hulls.length) return <section className="uar-mesh uar-mesh-loading" role="status" aria-label="Loading source geometry"><Loader2 className="uar-preview-spinner" size={22} aria-hidden="true"/><span>Loading source geometry…</span></section>
   return <section className="uar-mesh">
-    <p className="uar-caption">{nativeSides ? `Unreal source model LOD ${lod}` : "Saved box/sphere/capsule/convex collision geometry"} · centimeters · Z up. {boneLocal && 'Selected body local coordinates; bone placement and the assembled skeleton are not reconstructed.'} {nativeSides ? "Materials and textures are not rendered. Source geometry is not generated render topology or Nanite." : "Render mesh, materials and LODs are not reconstructed."}</p>
+    <p className="uar-caption">{nativeSides ? `Unreal source model LOD ${lod}` : "Saved box/sphere/capsule/convex collision geometry"} · centimeters · Z up. {boneLocal && 'Selected body local coordinates; bone placement and the assembled skeleton are not reconstructed.'} {textured ? `Base color only, read from the files on disk now. Lighting, tiling, blends and normal maps from the materials are not applied.${plain.length ? ` Shown grey: ${plain.slice(0, 4).map(item => `${item.name} (${(item.reason ?? 'unavailable').toLowerCase()})`).join(', ')}${plain.length > 4 ? ` and ${plain.length - 4} more` : ''}.` : ''}` : nativeSides ? "Materials and textures are not rendered. Source geometry is not generated render topology or Nanite." : "Render mesh, materials and LODs are not reconstructed."}</p>
     <details className="uar-collision-summary"><summary>{nativeSides ? "Source geometry by revision" : "Collision geometry by revision"}</summary><table><thead><tr><th>Revision</th><th>{nativeSides ? "Source LOD" : "Decoded shapes"}</th><th>{nativeSides ? "Unavailable LODs" : "Omitted shapes"}</th><th>{nativeSides ? "Source vertices / triangles" : "Preview vertices / triangles"}</th><th>Decoded extent XYZ (cm)</th></tr></thead><tbody>{sides.map((side, index) => {
       if (single && index === 0) return null
       const extent = collisionBounds(side.hulls)
@@ -66,7 +70,7 @@ export function MeshPreview({ objects, allObjects, camera, onCamera, selected, o
       onPointerUp={event => { if (drag.current?.id === event.pointerId) { drag.current = null; event.currentTarget.releasePointerCapture(event.pointerId) } }} onLostPointerCapture={() => { drag.current = null }}
       onKeyDown={event => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-', 'Home'].includes(event.key)) { event.preventDefault(); if (event.key === 'Home') onCamera({ ...initialMeshCamera, wireframe: camera.wireframe }); else if (['+', '=', '-'].includes(event.key)) zoom(event.key === '-' ? 1 / 1.5 : 1.5); else onCamera({ ...camera, yaw: camera.yaw + (event.key === 'ArrowLeft' ? -.15 : event.key === 'ArrowRight' ? .15 : 0), pitch: Math.max(-1.5, Math.min(1.5, camera.pitch + (event.key === 'ArrowUp' ? .15 : event.key === 'ArrowDown' ? -.15 : 0))) }) } }}>
       {!(nativeSides && camera.wireframe) && faces.map(face => <polygon key={`${face.hull.object.path}:${face.hull.kind}:${face.hull.index}:${face.index}`} points={face.points} fill={camera.wireframe ? 'none' : selected === face.hull.object.path ? 'var(--lg-warning)' : 'var(--lg-accent)'} fillOpacity=".25" stroke={selected === face.hull.object.path ? 'var(--lg-warning)' : 'var(--lg-text-secondary)'} strokeWidth=".7"><title>{face.hull.object.name} · {face.hull.kind} {face.hull.kind === "source LOD" ? face.hull.index : face.hull.index + 1}</title></polygon>)}
-      {gpu && <Suspense fallback={<text x="20" y="180">Loading source viewer…</text>}><SourceMeshCanvas hulls={decoded.hulls} center={bounds.center} radius={bounds.radius} camera={camera} selected={selected}/></Suspense>}
+      {gpu && <Suspense fallback={<text x="20" y="180">Loading source viewer…</text>}>{textured ? <TexturedMeshCanvas hull={decoded.hulls[0]} surface={textured} center={bounds.center} radius={bounds.radius} camera={camera}/> : <SourceMeshCanvas hulls={decoded.hulls} center={bounds.center} radius={bounds.radius} camera={camera} selected={selected}/>}</Suspense>}
       {nativeSides && camera.wireframe && topology.map(({ hull, edges }) => {
         const points = hull.vertices.map(project)
         const color = selected === hull.object.path ? 'var(--lg-warning)' : 'var(--lg-text-secondary)'

@@ -13,7 +13,7 @@ export class BlueprintReaderWorker {
   private pending?: { id: string; resolve(text: string): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
   private failure?: Error
 
-  async read(helper: string, file: string, packagesOnly: boolean): Promise<string> {
+  async read(helper: string, file: string, packagesOnly: boolean, options: Record<string, unknown> = {}): Promise<string> {
     if (this.busy) throw new Error('Blueprint reader is busy.')
     this.busy = true
     if (this.idle) clearTimeout(this.idle)
@@ -31,7 +31,7 @@ export class BlueprintReaderWorker {
         const id = crypto.randomUUID()
         const timer = setTimeout(() => this.fail(new Error('Blueprint extraction failed or exceeded the 25 second limit.')), 25_000)
         this.pending = { id, resolve, reject, timer }
-        child.stdin.write(JSON.stringify({ id, file, packagesOnly }) + '\n', error => { if (error) this.fail(error) })
+        child.stdin.write(JSON.stringify({ ...options, id, file, packagesOnly }) + '\n', error => { if (error) this.fail(error) })
       })
     } finally {
       this.busy = false

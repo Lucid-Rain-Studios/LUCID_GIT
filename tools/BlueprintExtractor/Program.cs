@@ -17,7 +17,17 @@ static JObject Extract(string file, bool packagesOnly)
     if (!packagesOnly) TaggedExportRecovery.Apply(asset);
     var document = JObject.FromObject(GraphExtractor.Extract(asset));
     document["assetReview"] = packagesOnly ? new JObject { ["family"] = "asset", ["objects"] = new JArray(), ["cooked"] = asset.IsFilterEditorOnly, ["coverage"] = new JArray("Header-only package dependency manifest."), ["packages"] = AssetExtractor.Packages(asset), ["renderPackages"] = AssetExtractor.RenderPackages(asset), ["actorNames"] = AssetExtractor.ActorNames(asset), ["actorCandidates"] = AssetExtractor.ActorCandidates(asset), ["actorCandidatesComplete"] = AssetExtractor.ActorCandidatesComplete(asset), ["packageReferencesComplete"] = AssetExtractor.PackagesComplete(asset) } : AssetExtractor.Extract(asset, document.Value<string>("assetClass") ?? "");
+    if (!packagesOnly && Thumbnail(asset, document.Value<string>("assetClass") ?? "") is { } thumbnail) document["thumbnail"] = thumbnail;
     return document;
+}
+
+// The picture the editor saved with the asset. Only where it stands in for a render.
+static JObject? Thumbnail(UAsset asset, string assetClass)
+{
+    if (assetClass.Split('.').Last() is not ("Material" or "MaterialInstanceConstant" or "StaticMesh" or "SkeletalMesh")) return null;
+    var image = asset.Thumbnails?.Values.Select(item => item.CompressedImageData).FirstOrDefault(data => data is { Length: > 64 and < 1024 * 1024 });
+    var mime = image switch { [0x89, 0x50, 0x4e, 0x47, ..] => "image/png", [0xff, 0xd8, 0xff, ..] => "image/jpeg", _ => null };
+    return mime == null ? null : new JObject { ["mime"] = mime, ["data"] = Convert.ToBase64String(image!) };
 }
 
 if (args.Length == 1 && args[0] == "--worker")
@@ -32,7 +42,18 @@ if (args.Length == 1 && args[0] == "--worker")
             if (line.Length > 65536) throw new InvalidDataException("Reader request exceeds the input limit.");
             var request = JObject.Parse(line);
             id = request.Value<string>("id") ?? throw new InvalidDataException("Missing request identity.");
-            response = new JObject { ["id"] = id, ["document"] = Extract(request.Value<string>("file") ?? throw new InvalidDataException("Missing asset path."), request.Value<bool>("packagesOnly")) };
+            string Need(string name) => request.Value<string>(name) ?? throw new InvalidDataException("Missing asset path.");
+            PackageFolders Folders() => new(((JObject)request["mounts"]!).Properties().ToDictionary(item => item.Name, item => item.Value.Value<string>()!));
+            if (request.Value<string>("geometry") is { } geometry)
+            {
+                if (request.Value<string>("library") is { Length: > 0 } library) MeshReader.UseLibrary(library);
+                response = new JObject { ["id"] = id, ["document"] = geometry == "level"
+                    ? LevelReader.Read(Need("file"), File.ReadAllLines(Need("list")), Folders(), Math.Clamp(request.Value<int>("seconds"), 1, 20))
+                    : geometry == "materials"
+                    ? MaterialReader.Read(request["packages"]!.Values<string>().OfType<string>().Take(64).ToArray(), Folders(), Math.Clamp(request.Value<int>("size"), 64, 2048))
+                    : MeshReader.Surface(Need("file"), Math.Clamp(request.Value<int>("maxTriangles"), 0, 500_000)) };
+            }
+            else response = new JObject { ["id"] = id, ["document"] = Extract(request.Value<string>("file") ?? throw new InvalidDataException("Missing asset path."), request.Value<bool>("packagesOnly")) };
         }
         catch (Exception e) { response = new JObject { ["id"] = id, ["error"] = e.Message }; }
         Console.WriteLine(response.ToString(Formatting.None));

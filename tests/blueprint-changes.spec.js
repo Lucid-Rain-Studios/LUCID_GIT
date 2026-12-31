@@ -5,7 +5,7 @@ const { tmpDir, cleanup } = require('./helpers')
 const root = path.resolve(__dirname, '..')
 const graphs = component('src/lib/blueprintGraph.ts').exports
 const assets = component('src/lib/unrealAssetReview.ts').exports
-const model = component('src/lib/blueprintChanges.ts', { './blueprintGraph': graphs, './unrealAssetReview': assets }).exports
+const model = component('src/lib/blueprintChanges.ts', { './blueprintGraph': graphs, './unrealAssetReview': assets, './animationReview': component('src/lib/animationReview.ts').exports }).exports
 const pin = (id, name, extra = {}) => ({ id, name, friendlyName: '', direction: 'input', type: { category: 'int', subcategory: 'None', object: 'None', container: 'None' }, defaultValue: '', defaultText: '', defaultObject: 'None', flags: 0, links: [], ...extra })
 const node = (id, extra = {}) => ({ id, exportIndex: 1, name: 'K2Node_CallFunction_0', title: 'SetVolume', classPath: '/Script/BlueprintGraph.K2Node_CallFunction', x: 0, y: 0, width: 0, height: 0, comment: '', complete: true, properties: {}, pins: [pin('p', 'Volume')], ...extra })
 const graph = (nodes, extra = {}) => ({ id: 'graph', name: 'EventGraph', path: 'BP.EventGraph', schema: '/Script/BlueprintGraph.EdGraphSchema_K2', complete: true, diagnostics: [], nodes, ...extra })
@@ -46,8 +46,8 @@ test('incomplete, missing-schema and unavailable graphs remain unknown and gener
   const missing = object('BP.CustomGraph', { classPath: '/Script/Engine.EdGraph', properties: { Schema: '/Plugin.CustomSchema' } })
   const generated = { key: 'compiled', kind: 'unknown', right: object('BP.Generated', { classPath: '/Script/Engine.BlueprintGeneratedClass' }), properties: [], opaqueChanged: true }
   let report = model.blueprintChanges({ left: side([]), right: side([graph([unknown], { complete: false, diagnostics: ['Unparsed node tail'] })], [missing]) }, [generated])
-  expect(report.items.every(item => item.category === 'unknown' || item.title === 'Graph added')).toBe(true)
-  expect(report.items.find(item => item.title === 'CustomGraph').summary).toContain('CustomSchema')
+  expect(report.items.every(item => item.category === 'unknown' || item.key.endsWith(':graph'))).toBe(true)
+  expect(report.items.find(item => item.title === 'CustomGraph').summary).toContain('Custom Schema')
   expect(report.generated).toEqual([generated]); expect(report.raw).toEqual([generated])
   report = model.blueprintChanges({ left: { status: 'unavailable', reason: 'Offline', ref: 'HEAD' }, right: side([graph([node('a')])]) }, [])
   expect(report.comparable).toBe(false); expect(report.items.every(item => item.kind === 'unknown')).toBe(true)
@@ -56,12 +56,65 @@ test('incomplete, missing-schema and unavailable graphs remain unknown and gener
 test('widget designer/default field edits retain readable before/after values and raw names', () => {
   const old = object('BP.WidgetTree.MyButton', { classPath: '/Script/UMG.Button', outer: 'BP.WidgetTree', properties: { IsEnabled: true } }), current = { ...old, properties: { IsEnabled: false } }
   const report = model.blueprintChanges({ left: side([], [old]), right: side([], [current]) })
-  expect(report.items[0]).toMatchObject({ group: 'Widget designer', category: 'properties', title: 'My Button' })
+  expect(report.items[0]).toMatchObject({ group: 'Widget designer', category: 'properties', title: 'MyButton' })
   expect(report.items[0].details[0]).toMatchObject({ path: 'IsEnabled', before: true, after: false })
-  expect(model.readableBlueprintName('Pin DisplayOrder_4_' + 'A'.repeat(32) + ' · DefaultValue')).toBe('Pin Display Order · Default Value')
+  expect(model.readableBlueprintName('Pin DisplayOrder_4_' + 'A'.repeat(32) + ' · DefaultValue')).toBe('Display Order · Default Value')
   const editorBefore = object('BP', { classPath: '/Script/Engine.Blueprint', properties: { LastEditedDocuments: { Zoom: 1 } } })
   const editorAfter = { ...editorBefore, properties: { LastEditedDocuments: { Zoom: 2 } } }
   expect(model.blueprintChanges({ left: side([], [editorBefore]), right: side([], [editorAfter]) }).items[0]).toMatchObject({ group: 'Editor layout', category: 'presentation' })
+})
+
+const wire = (graph, from, to) => { const [a, b] = [from, to].map(id => graph.nodes.find(entry => entry.id === id)); a.pins.find(entry => entry.name === 'then').links.push({ node: to, pin: to + '-in' }); b.pins.find(entry => entry.name === 'execute').links.push({ node: from, pin: from + '-out' }) }
+const exec = { category: 'exec', subcategory: 'None', object: 'None', container: 'None' }
+const step = (id, title) => node(id, { name: 'Node_' + id, title, pins: [pin(id + '-in', 'execute', { type: exec }), pin(id + '-out', 'then', { direction: 'output', type: exec })] })
+const compare = (left, right) => model.blueprintChanges({ left: side([left]), right: side([right]) }, []).items
+
+test('one moved wire is one change, and nodes listed for another reason name their own wires', () => {
+  const nodes = () => [step('a', 'Start'), step('b', 'Jump')]
+  const linked = graph(nodes()), cut = graph(nodes()); wire(linked, 'a', 'b')
+  expect(compare(linked, cut)).toMatchObject([{ kind: 'disconnected', title: 'Start → Jump', summary: 'Execution', nodeIds: ['a', 'b'], category: 'logic' }])
+  expect(compare(cut, linked)).toMatchObject([{ kind: 'connected', title: 'Start → Jump' }])
+
+  // Moving a rewired node keeps the layout edit apart from the logic edit.
+  const moved = graph(nodes()); moved.nodes[1].x = 400
+  expect(compare(linked, moved).map(item => [item.kind, item.layer])).toEqual([['disconnected', 'logic'], ['moved', 'layout']])
+
+  // Inserting a node: the new node names both new wires; only the old direct wire is separate.
+  const inserted = graph([...nodes(), step('c', 'Delay')]); wire(inserted, 'a', 'c'); wire(inserted, 'c', 'b')
+  const items = compare(linked, inserted)
+  expect(items.map(item => [item.kind, item.title])).toEqual([['disconnected', 'Start → Jump'], ['added', 'Delay']])
+  expect(items[1].details.map(field => field.after).join(' ')).toMatch(/connected to Start.*connected to Jump/)
+
+  // A default edit on one end keeps that node, which then reports the wire itself.
+  const edited = graph(nodes()); edited.nodes[1].pins[0].defaultValue = '2'
+  expect(compare(linked, edited).map(item => [item.kind, item.title])).toEqual([['modified', 'Jump']])
+})
+
+test('titles say what a node does and summaries show the edit', () => {
+  const title = (type, extra) => model.blueprintNodeTitle(node('n', { classPath: '/Script/BlueprintGraph.K2Node_' + type, ...extra }))
+  const health = { title: 'Health', properties: { VariableReference: { MemberName: 'Health' } } }
+  expect(title('VariableGet', health)).toBe('Get Health'); expect(title('VariableSet', health)).toBe('Set Health')
+  expect(title('DynamicCast', { title: 'DynamicCast', properties: { TargetType: '/Game/BP_Enemy.BP_Enemy_C' } })).toBe('Cast to BP_Enemy')
+  expect(title('DynamicCast', { title: 'DynamicCast' })).toBe('Cast')
+  expect(title('MacroInstance', { title: 'MacroInstance', properties: { MacroGraphReference: { MacroGraph: '/Engine/Macros.StandardMacros.ForEachLoop' } } })).toBe('For Each Loop')
+  expect(title('Event', { title: 'ReceiveBeginPlay', properties: { EventReference: { MemberName: 'ReceiveBeginPlay' } } })).toBe('Event Begin Play')
+  const before = graph([node('a', { pins: [pin('p', 'Duration', { defaultValue: '0.2' })] })]), after = structuredClone(before)
+  after.nodes[0].pins[0].defaultValue = '0.5'
+  expect(compare(before, after)[0].summary).toBe('Duration: 0.2 → 0.5')
+  // Repeated titles are told apart by their comment box, or by position.
+  const comment = node('c', { classPath: '/Script/UnrealEd.EdGraphNode_Comment', title: 'Firing', comment: 'Firing', x: 500, width: 300, height: 300, pins: [] })
+  const twins = graph([node('a'), node('b', { x: 600, y: 50 }), comment]), changed = structuredClone(twins)
+  for (const entry of changed.nodes.slice(0, 2)) entry.pins[0].defaultValue = '1'
+  expect(compare(twins, changed).map(item => item.context)).toEqual(['at (0, 0)', 'in Firing'])
+})
+
+test('change list work stays linear for large rewritten graphs', () => {
+  const large = count => { const value = graph(Array.from({ length: count }, (_, i) => ({ ...step('n' + i, 'Call'), exportIndex: i + 1 }))); for (let i = 1; i < count; i++) wire(value, 'n' + (i - 1), 'n' + i); return value }
+  let reads = 0
+  const counted = value => { for (const entry of value.nodes) { const id = entry.id; Object.defineProperty(entry, 'id', { enumerable: true, get() { reads++; return id } }) } return value }
+  const work = count => { reads = 0; expect(compare(graph([]), counted(large(count)))).toHaveLength(count); return reads }
+  const small = work(200)
+  expect(work(800)).toBeLessThan(small * 6)
 })
 
 for (const label of ['widget', 'cinematic']) test(`actual ${label} revision comparison groups semantic changes and focuses the selected graph/node`, async ({ page }) => {
@@ -93,7 +146,7 @@ for (const label of ['widget', 'cinematic']) test(`actual ${label} revision comp
     await page.getByRole('navigation', { name: 'Unreal asset view' }).getByRole('button', { name: 'Changes', exact: true }).click()
     const changes = page.getByRole('region', { name: 'Blueprint changes' })
     await expect(changes).toBeVisible()
-    await changes.getByRole('button', { name: /^Graph nodes/ }).click()
+    await changes.getByRole('button', { name: /^Graph logic/ }).click()
     await expect(changes.locator('.bpc-change')).toHaveCount(logic.length)
     await expect(changes.locator('.bpc-detail h3')).toHaveText(logic[0].title)
     await expect(changes.locator('.bpc-values tbody tr').first()).toBeVisible()
@@ -116,4 +169,17 @@ for (const label of ['widget', 'cinematic']) test(`actual ${label} revision comp
     expect(await page.evaluate(() => window.reads)).toBe(1)
     expect(errors).toEqual([])
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('names, values and fields read as in the Unreal editor, never as engine identifiers', () => {
+  const names = component('src/lib/blueprintNames.ts').exports
+  expect(names.words('bIsHUDVisible')).toBe('Is HUD Visible')
+  expect(names.functionLabel('K2_SetTimerDelegate')).toBe('Set Timer by Event')
+  expect(names.fieldLabel('RelativeLocation')).toBe('Relative Location')
+  expect(names.valueLabel('/Game/Characters/BP_Hero.BP_Hero_C')).toBe('BP_Hero')
+  expect(names.pinName(pin('x', 'then', { type: exec }))).toBe('')
+  const title = (classPath, extra) => names.blueprintNodeTitle(node('n', { classPath: '/Script/BlueprintGraph.' + classPath, title: classPath + '_0', name: classPath + '_0', ...extra }))
+  expect(title('K2Node_IfThenElse')).toBe('Branch')
+  expect(title('K2Node_ExecutionSequence')).toBe('Sequence')
+  for (const name of ['K2Node_Knot', 'K2Node_Self', 'K2Node_IfThenElse', 'K2Node_ExecutionSequence']) expect(title(name)).not.toMatch(/K2|_/)
 })

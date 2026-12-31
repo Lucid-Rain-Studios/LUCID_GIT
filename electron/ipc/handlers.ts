@@ -11,6 +11,7 @@ import { assetDiffService } from '../services/AssetDiffService'
 import { previewLocalization } from '../services/LocalizationService'
 import { blueprintRevisionService } from '../services/BlueprintRevisionService'
 import { nativeSceneService } from '../services/NativeSceneService'
+import { fastGeometryService } from '../services/FastGeometryService'
 import type { BlueprintRequest } from '../blueprintTypes'
 import { presenceService } from '../services/PresenceService'
 import { firebasePresenceService, validateFirebaseConfig } from '../services/FirebasePresenceService'
@@ -1384,6 +1385,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   })
   handle(CHANNELS.BLUEPRINT_CANCEL, (event, requestId: string) => { blueprintReads.get(event.sender.id + ':' + requestId)?.abort() })
   handle(CHANNELS.BLUEPRINT_STAMP, (_event, repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => blueprintRevisionService.stamp(repoPath, request))
+  handle(CHANNELS.LEVEL_OVERVIEW, (_event, repoPath: string, filePath: string) => fastGeometryService.level(repoPath, filePath))
+  handle(CHANNELS.MESH_MATERIALS, (_event, repoPath: string, filePath: string, packages: string[]) => fastGeometryService.materials(repoPath, filePath, packages))
   handle(CHANNELS.NATIVE_SCENE_READ, (_event, key: string) => nativeSceneService.read(key))
 
   handle(CHANNELS.ASSET_DIFF_PREVIEW, (_event, repoPath: string, filePath: string, leftRef: string, rightRef: string, editorBinaryOverride?: string) =>

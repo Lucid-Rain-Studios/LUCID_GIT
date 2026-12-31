@@ -75,6 +75,7 @@ static class AssetExtractor {
     // Authored arrays and mesh collision arrays use repeated property names. Preserve entries and
     // instanced type identity instead of collapsing them into a property dictionary.
     internal static JToken SavedValue(UAsset asset, JToken token) {
+        if (GraphExtractor.BoundEvent(asset, token) is { } bound) return bound;
         if (token is JArray array) {
             var names = array.OfType<JObject>().Select(p => p.Value<string>("Name")).ToArray();
             if (names.Length == array.Count && names.All(n => n != null) && names.Distinct().Count() == names.Length) {

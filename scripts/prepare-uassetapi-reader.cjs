@@ -21,7 +21,11 @@ overlay('AssetBinaryReader.cs', 'f4cb201e36d5f68caec704df7ce9064685e1d5475eb4d18
   const start = source.indexOf('    public FLocMetadataObject ReadLocMetadataObject()')
   const end = source.indexOf('    /*', start)
   if (start < 0 || end < 0) throw new Error('Localization reader overlay anchor missing.')
-  return source.slice(0, start) + fs.readFileSync(path.join(root, 'tools/BlueprintExtractor/LocalizationMetadataReader.txt'), 'utf8') + '\n\n' + source.slice(end)
+  // Real packages hold strings over 1 MB (import data, embedded sources). Bound them by the file instead.
+  const limit = 'if (length > MainSerializer.MaxSerializedArrayLength) throw'
+  if (!source.includes(limit)) throw new Error('String limit overlay anchor missing.')
+  const bounded = text => text.replace(limit, 'if (length > BaseStream.Length - BaseStream.Position) throw new EndOfStreamException($"Invalid FString length: {length}"); if (length < -MainSerializer.MaxSerializedArrayLength) throw')
+  return bounded(source.slice(0, start) + fs.readFileSync(path.join(root, 'tools/BlueprintExtractor/LocalizationMetadataReader.txt'), 'utf8') + '\n\n' + source.slice(end))
 })
 overlay('UnrealTypes/FLocMetadataObject.cs', '7e46546b3c70e939fb4ce454e3b0d753f07c929b0021c53da19d0306f2e747b2', source => source.replace('// TODO:', '[JsonProperty] public string Name;\n            [JsonProperty] public ELocMetadataType Type;\n            [JsonProperty] public object Value;'))
 overlay('UAsset.cs', '63915f3df2f75d1ccefe845e3a570a4483cded93ce5ea0e6a21d82d13a6be3a0', source => source.replace('                        var infoMetaData = reader.ReadLocMetadataObject();', `                        // Gatherable text contexts gained editor developer notes in UE5.8.

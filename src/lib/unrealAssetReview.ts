@@ -14,13 +14,27 @@ export function canonical(value: unknown): string {
   if (value !== null && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical((value as Record<string, unknown>)[key])).join(',') + '}'
   return JSON.stringify(value) ?? 'undefined'
 }
-export function propertyChanges(left: Record<string, unknown>, right: Record<string, unknown>): AssetPropertyChange[] {
+const isStruct = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const entryName = (value: Record<string, unknown>): string | undefined => {
+  const inner = Object.keys(value).length === 1 ? Object.values(value)[0] : value
+  if (!isStruct(inner)) return undefined
+  const name = ['PropertyName', 'ParameterName', 'VarName', 'MemberName', 'SlotName', 'Name'].map(key => inner[key]).find(item => typeof item === 'string' && item && item !== 'None')
+  return typeof name === 'string' ? name.replace(/[[\]]/g, '') : undefined
+}
+/** `whole` keeps the named fields in one piece instead of walking into them. */
+export function propertyChanges(left: Record<string, unknown>, right: Record<string, unknown>, whole?: Set<string>): AssetPropertyChange[] {
   const changes: AssetPropertyChange[] = []
   const walk = (a: Record<string, unknown>, b: Record<string, unknown>, prefix: string, depth: number) => {
     for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
       const before = a[key], after = b[key], field = prefix ? prefix + '.' + key : key
       const beforePresent = Object.hasOwn(a, key), afterPresent = Object.hasOwn(b, key)
       if (canonical(before) === canonical(after) && beforePresent === afterPresent) continue
+      // Name the entry that changed when a list of structs keeps its length and order.
+      if (whole?.has(field)) { changes.push({ path: field, before, after, beforePresent, afterPresent }); continue }
+      if (depth < 12 && Array.isArray(before) && Array.isArray(after) && before.length === after.length && [...before, ...after].every(isStruct) && before.every((item, index) => entryName(item) === entryName(after[index]))) {
+        before.forEach((item, index) => { const name = entryName(item); walk(item, after[index], `${field}[${name ?? index}]`, depth + 1) })
+        continue
+      }
       if (depth < 12 && before && after && typeof before === 'object' && typeof after === 'object' && !Array.isArray(before) && !Array.isArray(after)) walk(before as Record<string, unknown>, after as Record<string, unknown>, field, depth + 1)
       else changes.push({ path: field, before, after, beforePresent, afterPresent })
     }

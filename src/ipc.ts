@@ -4,7 +4,7 @@ import { useMergeWindowStore } from '@/stores/mergeWindowStore'
 import { usePRReviewStore } from '@/stores/prReviewStore'
 // Typed wrappers around window.lucidGit.*
 import type { IndexDiagnosis, IndexRepairResult, IndexRecoveryBlockers, IndexLockRecoveryResult, RecoveryGitTask } from '../electron/indexRecoveryTypes'
-import type { BlueprintRequest, BlueprintComparison } from '../electron/blueprintTypes'
+import type { BlueprintRequest, BlueprintComparison, LevelOverview, MeshMaterials } from '../electron/blueprintTypes'
 import { runFetch, type FetchActivity } from './lib/fetchActivity'
 import { isCancellation } from '../electron/cancellation'
 import { createBlueprintClient } from './lib/blueprintClient'
@@ -960,6 +960,8 @@ export interface LucidGitAPI {
   blueprintCompare: (repoPath: string, request: BlueprintRequest) => Promise<BlueprintComparison>
   blueprintCancel: (requestId: string) => Promise<void>
   blueprintStamp: (repoPath: string, request: Pick<BlueprintRequest, 'filePath' | 'oldPath' | 'leftRef' | 'rightRef'>) => Promise<string>
+  levelOverview: (repoPath: string, filePath: string) => Promise<LevelOverview>
+  meshMaterials: (repoPath: string, filePath: string, packages: string[]) => Promise<MeshMaterials>
   nativeSceneRead: (key: string) => Promise<Uint8Array>
   assetRenderThumbnail: (repoPath: string, filePath: string, ref: string) => Promise<string | null>
   assetExtractMetadata: (repoPath: string, filePath: string, ref: string) => Promise<Record<string, string>>

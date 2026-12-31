@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { ueHeadlessService } from './UEHeadlessService'
+import { fastGeometryService } from './FastGeometryService'
 import { NativeMeshWorker } from './NativeMeshWorker'
 import type { BlueprintDocument, NativeMeshGeometry } from '../blueprintTypes'
 
@@ -59,10 +60,11 @@ with open(os.path.join(base, 'geometry.json'), 'w', encoding='utf-8') as stream:
 export function validateNativeGeometry(value: unknown): NativeMeshGeometry {
   const data = value as NativeMeshGeometry
   if (!data || data.status !== 'ready' || data.provider !== PROVIDER || typeof data.engineVersion !== 'string' || data.engineVersion.length > 256 || !Number.isInteger(data.totalLods) || data.totalLods < 0 || data.totalLods > 1024 || !Array.isArray(data.lods) || data.lods.length > 8 || !Array.isArray(data.diagnostics) || data.diagnostics.length > 16 || data.diagnostics.some(item => typeof item !== 'string' || item.length > 1024)) throw new Error('Invalid native mesh response.')
+  if (data.materials !== undefined && (!Array.isArray(data.materials) || data.materials.length > 256 || data.materials.some(item => !item || typeof item.name !== 'string' || item.name.length > 1024 || item.package !== null && (typeof item.package !== 'string' || item.package.length > 1024)))) throw new Error('Invalid mesh material slots.')
   let vertices = 0, triangles = 0
   const indexes = new Set<number>()
   for (const lod of data.lods) {
-    if (!lod || !Number.isInteger(lod.index) || lod.index < 0 || lod.index >= data.totalLods || indexes.has(lod.index) || !Number.isInteger(lod.vertexCount) || lod.vertexCount < 0 || !Number.isInteger(lod.triangleCount) || lod.triangleCount < 0 || !Array.isArray(lod.vertices) || !Array.isArray(lod.indices) || lod.indices.length % 3 || (lod.reason !== undefined && (typeof lod.reason !== 'string' || lod.reason.length > 1024))) throw new Error('Invalid source LOD response.')
+    if (!lod || !Number.isInteger(lod.index) || lod.index < 0 || lod.index >= data.totalLods || indexes.has(lod.index) || !Number.isInteger(lod.vertexCount) || lod.vertexCount < 0 || !Number.isInteger(lod.triangleCount) || lod.triangleCount < 0 || !Array.isArray(lod.vertices) || !Array.isArray(lod.indices) || lod.indices.length % 3 || (lod.reason !== undefined && (typeof lod.reason !== 'string' || lod.reason.length > 1024)) || (['uvs', 'slots'] as const).some(key => lod[key] !== undefined && (typeof lod[key] !== 'string' || lod[key]!.length !== 4 * Math.ceil((key === 'uvs' ? lod.indices.length * 8 : lod.indices.length / 3 * 4) / 3)))) throw new Error('Invalid source LOD response.')
     indexes.add(lod.index)
     vertices += lod.vertices.length; triangles += lod.indices.length / 3
     if (vertices > MAX_SOURCE_VERTICES || triangles > MAX_SOURCE_TRIANGLES || lod.vertices.some(p => !Array.isArray(p) || p.length !== 3 || p.some(n => typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > 1e12)) || lod.indices.some(i => !Number.isInteger(i) || i < 0 || i >= lod.vertices.length) || (!lod.reason && (lod.vertices.length !== lod.vertexCount || lod.indices.length / 3 !== lod.triangleCount)) || (lod.reason && (lod.vertices.length || lod.indices.length))) throw new Error('Invalid or oversized source geometry.')
@@ -77,12 +79,12 @@ export class NativeMeshService {
   private shutdown = new AbortController()
   private worker = new NativeMeshWorker()
 
-  async extract(blobPath: string, repositoryFile: string, document: BlueprintDocument, signal?: AbortSignal): Promise<NativeMeshGeometry> {
-    try { return await this.extractMesh(blobPath, repositoryFile, document, signal) }
+  async extract(blobPath: string, repositoryFile: string, document: BlueprintDocument, signal?: AbortSignal, fastOnly = false): Promise<NativeMeshGeometry> {
+    try { return await this.extractMesh(blobPath, repositoryFile, document, signal, fastOnly) }
     catch (error) { return { status: 'unavailable', provider: PROVIDER, engineVersion: document.engineVersion, reason: error instanceof Error ? error.message : String(error), diagnostics: [], totalLods: 0, lods: [] } }
   }
 
-  private async extractMesh(blobPath: string, repositoryFile: string, document: BlueprintDocument, signal?: AbortSignal): Promise<NativeMeshGeometry> {
+  private async extractMesh(blobPath: string, repositoryFile: string, document: BlueprintDocument, signal?: AbortSignal, fastOnly = false): Promise<NativeMeshGeometry> {
     const unavailable = (reason: string): NativeMeshGeometry => ({ status: 'unavailable', provider: PROVIDER, engineVersion: document.engineVersion, reason, diagnostics: [], totalLods: 0, lods: [] })
     const cancellation = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
     if (cancellation.aborted) return unavailable('Asset preview cancelled.')
@@ -90,6 +92,13 @@ export class NativeMeshService {
     if (!version || !['/Script/Engine.StaticMesh', '/Script/Engine.SkeletalMesh'].includes(document.assetClass ?? '') || document.assetReview?.cooked) return unavailable('Native preview currently supports uncooked UE5 static and skeletal mesh packages.')
     const roots = document.assetReview?.objects.filter(object => object.classPath === document.assetClass) ?? []
     if (roots.length !== 1 || !/^[A-Za-z0-9_ -]+$/.test(roots[0].name)) return unavailable('The captured mesh root is missing or ambiguous.')
+    if (document.assetClass === '/Script/Engine.StaticMesh') {
+      const direct = await fastGeometryService.mesh(blobPath, document.engineVersion, PROVIDER, cancellation)
+      if (cancellation.aborted) return unavailable('Asset preview cancelled.')
+      // Oversized or unusual meshes keep the engine path and its messages.
+      try { if (direct) return validateNativeGeometry(direct) } catch { /* Fall through. */ }
+    }
+    if (fastOnly) return unavailable('This mesh could not be read directly. Choose Mesh to load it with Unreal Engine.')
     // Content paths only: custom plugin mounts require a separate proven snapshot provider.
     const file = repositoryFile.replace(/\\/g, '/')
     if (/(?:^|\/)Plugins\//i.test(file)) return unavailable('Plugin content mounts require a separate captured dependency provider.')
@@ -169,6 +178,6 @@ export class NativeMeshService {
     }
   }
 
-  stop() { this.shutdown.abort(); this.cache.clear(); void this.worker.stop() }
+  stop() { fastGeometryService.stop(); this.shutdown.abort(); this.cache.clear(); void this.worker.stop() }
 }
 export const nativeMeshService = new NativeMeshService()

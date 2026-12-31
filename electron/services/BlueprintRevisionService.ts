@@ -19,7 +19,7 @@ const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise
   claimRepoSlot(repo, kind, fn, undefined, 'asset review')
 
 const EXTRACTOR_VERSION = '17-widget-event-graphs-arrays-v1-uassetapi-3228c1e8-utf8'
-const READER_VERSION = 17
+const READER_VERSION = 18
 const MAX_BYTES = 256 * 1024 * 1024
 const MAX_CACHE_BYTES = 256 * 1024 * 1024
 const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex')
@@ -57,6 +57,7 @@ export class BlueprintRevisionService {
     if (req.externalActors !== undefined && typeof req.externalActors !== 'boolean') throw new Error('Invalid external actor review scope.')
     if (req.nativeGeometry !== undefined && typeof req.nativeGeometry !== 'boolean') throw new Error('Invalid native geometry review scope.')
     if (req.nativeGeometrySide !== undefined && !['left', 'right'].includes(req.nativeGeometrySide)) throw new Error('Invalid native geometry revision.')
+    if (req.nativeGeometryFast !== undefined && typeof req.nativeGeometryFast !== 'boolean') throw new Error('Invalid native geometry read mode.')
     if (req.nativeScene !== undefined && typeof req.nativeScene !== 'boolean') throw new Error('Invalid native scene review scope.')
     if (req.nativeSceneSide !== undefined && !['left', 'right'].includes(req.nativeSceneSide)) throw new Error('Invalid native scene revision.')
     if (req.sceneRenderOnly !== undefined && typeof req.sceneRenderOnly !== 'boolean') throw new Error('Invalid scene render dependency scope.')
@@ -86,8 +87,8 @@ export class BlueprintRevisionService {
       } catch (error) { discoveryError = error instanceof Error ? error.message : String(error) }
       // Overlap ordinary revision capture/extraction using the existing bounded
       // reader pool. Keep heavyweight native exports sequential to bound memory.
-      const readLeft = () => this.side(repo, maps[0], refs[0], signal, refreshKeys, MAX_BYTES, req.nativeGeometry && req.nativeGeometrySide !== 'right')
-      const readRight = () => this.side(repo, maps[1], refs[1], signal, refreshKeys, MAX_BYTES, req.nativeGeometry && req.nativeGeometrySide !== 'left')
+      const readLeft = () => this.side(repo, maps[0], refs[0], signal, refreshKeys, MAX_BYTES, req.nativeGeometry && req.nativeGeometrySide !== 'right', req.nativeGeometryFast)
+      const readRight = () => this.side(repo, maps[1], refs[1], signal, refreshKeys, MAX_BYTES, req.nativeGeometry && req.nativeGeometrySide !== 'left', req.nativeGeometryFast)
       const [left, right] = req.nativeGeometry || req.nativeScene
         ? [await readLeft(), await readRight()]
         : await Promise.all([readLeft(), readRight()])
@@ -177,7 +178,7 @@ export class BlueprintRevisionService {
     }, 30_000, 'Blueprint revision stamp')
   }
 
-  private async side(repo: string, file: string, ref: string, signal?: AbortSignal, refreshKeys?: Set<string>, byteLimit = MAX_BYTES, nativeGeometry = false): Promise<BlueprintSide> {
+  private async side(repo: string, file: string, ref: string, signal?: AbortSignal, refreshKeys?: Set<string>, byteLimit = MAX_BYTES, nativeGeometry = false, fastGeometry = false): Promise<BlueprintSide> {
     const snapshot = await withRepoSlot(repo, 'read', () => this.resolveSide(repo, file, ref, signal))
     if ('status' in snapshot) return snapshot
     const { identity, resolved, companionIdentity, companionResolved, revisionRef } = snapshot
@@ -187,7 +188,7 @@ export class BlueprintRevisionService {
     }
     const key = sha([repo, file, ref, identity, companionIdentity, EXTRACTOR_VERSION].join('\0'))
     // Native exports are cancellable per request; never share an abort signal between viewers.
-    if (nativeGeometry) return { ...await this.loadSide(repo, file, resolved, ref, companionResolved, companionIdentity, refreshKeys, byteLimit, signal, true), resolvedRef: revisionRef }
+    if (nativeGeometry) return { ...await this.loadSide(repo, file, resolved, ref, companionResolved, companionIdentity, refreshKeys, byteLimit, signal, true, undefined, false, fastGeometry), resolvedRef: revisionRef }
     if (refreshKeys) this.identities.delete(key)
     let promise = this.identities.get(key)
     if (!promise) {
@@ -253,7 +254,7 @@ export class BlueprintRevisionService {
     return { identity, resolved, companionIdentity, companionResolved, revisionRef: companionRef }
   }
 
-  private async loadSide(repo: string, file: string, resolved: string, ref: string, companionRef: string, companionIdentity: string, refreshKeys?: Set<string>, byteLimit = MAX_BYTES, signal?: AbortSignal, nativeGeometry = false, copyTo?: string, packagesOnly = false): Promise<BlueprintSide> {
+  private async loadSide(repo: string, file: string, resolved: string, ref: string, companionRef: string, companionIdentity: string, refreshKeys?: Set<string>, byteLimit = MAX_BYTES, signal?: AbortSignal, nativeGeometry = false, copyTo?: string, packagesOnly = false, fastGeometry = false): Promise<BlueprintSide> {
     await fs.mkdir(this.cacheDirectory, { recursive: true })
     const temporary = await fs.mkdtemp(path.join(this.cacheDirectory, 'read-'))
     try {
@@ -306,7 +307,7 @@ export class BlueprintRevisionService {
         await fs.copyFile(snapshot.blobPath, copyTo)
         if (companionRef !== 'ABSENT') await fs.copyFile(snapshot.blobPath.replace(/\.(uasset|umap)$/i, '.uexp'), copyTo.replace(/\.(uasset|umap)$/i, '.uexp'))
       }
-      const geometry = nativeGeometry ? await nativeMeshService.extract(snapshot.blobPath, file, document, signal) : undefined
+      const geometry = nativeGeometry ? await nativeMeshService.extract(snapshot.blobPath, file, document, signal, fastGeometry) : undefined
       return { ref, path: file, status: 'ready', sourceBytes: snapshot.sourceBytes, contentHash: snapshot.contentHash, documentKey: snapshot.key, document, ...(geometry ? { geometry } : {}) }
     } catch (error) {
       return { ref, path: file, status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }

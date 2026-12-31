@@ -5,6 +5,7 @@ const ts = require('typescript')
 
 // Exercise component callbacks with deterministic hook state and controlled IPC.
 // Effects and rerenders are explicit so response order can be tested without Electron.
+const blueprintChangeModule = globals => component('src/lib/blueprintChanges.ts', {}, { ...globals, __privateExports: [] }).exports
 function component(file, mocks = {}, globals = {}) {
   const slots = [], effects = [], refs = []
   let cursor = 0, refCursor = 0
@@ -54,6 +55,10 @@ function component(file, mocks = {}, globals = {}) {
       name === '../util/unlock-permissions' ? { prepareUnlockPermissions: async () => ({ gitArgs: [], apply: async () => {} }) } :
       // Logging only observes; tests that check it pass their own.
       name === './LogService' ? { logService: { info() {}, warn() {}, error() {} } } :
+      name === '@/lib/blueprintNames' || name === './blueprintNames' ? component('src/lib/blueprintNames.ts', {}, globals).exports :
+      name === '@/lib/blueprintChanges' ? blueprintChangeModule(globals) :
+      name === './blueprintGraph' && file === 'src/lib/blueprintChanges.ts' ? component('src/lib/blueprintGraph.ts', {}, globals).exports :
+      name === './unrealAssetReview' && file === 'src/lib/blueprintChanges.ts' ? component('src/lib/unrealAssetReview.ts', {}, globals).exports :
       name === './stateTreeReview' ? component('src/lib/stateTreeReview.ts', {}, globals).exports :
       // Performance settings: real defaults (Medium), so components and services behave as shipped.
       name === './PerformanceService' ? component('electron/services/PerformanceService.ts', {}, { ...globals, __privateExports: [] }).exports :

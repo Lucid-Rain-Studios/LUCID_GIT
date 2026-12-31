@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test')
 const { component, find } = require('./renderer-harness')
 const { graphChanges, pairGraphs } = component('src/lib/blueprintGraph.ts').exports
 const graphTools = component('src/lib/blueprintGraph.ts').exports
+const changeTools = component('src/lib/blueprintChanges.ts', { './blueprintGraph': graphTools, './unrealAssetReview': component('src/lib/unrealAssetReview.ts').exports, './animationReview': component('src/lib/animationReview.ts').exports }).exports
 const { createBlueprintClient } = component('src/lib/blueprintClient.ts').exports
 const node = (id = 'A') => ({ id, name: id, title: id, classPath: '/Script/BlueprintGraph.K2Node_CallFunction', complete: true, x: 10, y: 20, width: 0, height: 0, comment: '', properties: { NodePosX: 10, FunctionReference: { MemberName: 'Jump' } }, pins: [{ id: 'pin', name: 'value', tooltip: '', type: { category: 'int' }, defaultValue: '1', links: [] }] })
 const graph = nodes => ({ id: 'graph', name: 'EventGraph', path: 'asset.EventGraph', complete: true, nodes })
@@ -17,7 +18,7 @@ test('graph routing uses decoded support on either revision and preserves unavai
     [unavailable, unsupported, false], [absent, unavailable, false], [absent, absent, false],
   ]) {
     const messages = []
-    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools, '@/ipc': { ipc: { blueprintCompare: async () => ({ left, right }), blueprintCancel: async () => {} } } }, { crypto: { randomUUID: () => 'routing' } })
+    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools, '@/ipc': { ipc: { blueprintCompare: async () => ({ left, right }), blueprintCancel: async () => {} } } }, { crypto: { randomUUID: () => 'routing' } })
     harness.render('BlueprintDiff', { repoPath: 'repo', request: { filePath: 'BP_Misleading.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {}, onUnsupported: message => messages.push(message) })
     harness.effects.forEach(effect => effect())
     await new Promise(resolve => setImmediate(resolve))
@@ -202,19 +203,19 @@ test('wire changes deduplicate reciprocal edges and suppress incomplete comparis
   expect(graphTools.wireChanges({ left, right: { ...right, complete: false } })).toEqual([])
 })
 
-test('viewer sends wire decorations to the correct side and Changes disables them', () => {
+test('viewer sends wire decorations to the correct side and the highlight toggle disables them', () => {
   const a = node('A'), b = node('B')
   a.pins[0].links = [{ node: 'B', pin: 'pin' }]; b.pins[0].links = [{ node: 'A', pin: 'pin' }]
   const left = graph([a, b]), right = structuredClone(left)
   right.nodes.forEach(n => { n.pins[0].links = [] })
-  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools })
   harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs: [left] } }, right: { status: 'ready', document: { status: 'complete', graphs: [right] } } }
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   const tree = harness.render('BlueprintDiff', props)
   const panes = find(tree, e => e.props?.className === 'bp-revisions').props.children
   expect(Object.values(panes[0].props.wires)).toEqual(['removed'])
   expect(panes[1].props.wires).toEqual({})
-  find(tree, e => e.type === 'button' && e.props.children[0] === 'Changes').props.onClick()
+  find(tree, e => e.props?.['aria-label'] === 'Highlight changes').props.onClick()
   const hidden = find(harness.render('BlueprintDiff', props), e => e.props?.className === 'bp-revisions').props.children
   expect(hidden.map(p => p.props.wires)).toEqual([{}, {}])
 })
@@ -222,7 +223,7 @@ test('viewer sends wire decorations to the correct side and Changes disables the
 test('wire comparison visits only the selected graph and follows graph navigation', () => {
   const graphs = Array.from({ length: 30 }, (_, i) => ({ ...graph([node()]), id: 'g' + i, name: i ? 'Function' + i : 'EventGraph' }))
   const visited = []
-  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': { ...graphTools, wireChanges(pair) { visited.push(pair.key); return [] } } })
+  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': { ...graphTools, wireChanges(pair) { visited.push(pair.key); return [] } } })
   harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs } }, right: { status: 'ready', document: { status: 'complete', graphs } } }
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   const tree = harness.render('BlueprintDiff', props)
@@ -235,7 +236,7 @@ test('wire comparison visits only the selected graph and follows graph navigatio
 test('empty EventGraph defaults to populated functions while explicit empty selection and populated EventGraph remain available', () => {
   const empty = { ...graph([]), id: 'empty' }, populated = { ...graph([node()]), id: 'function', name: 'UpdateSaveGame' }
   for (const side of ['left', 'right']) {
-    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools })
     harness.slots[0] = { left: { status: 'absent' }, right: { status: 'absent' }, [side]: { status: 'ready', document: { status: 'complete', graphs: [empty, populated] } } }
     const props = { repoPath: 'repo', request: { filePath: 'SaveGame.uasset', leftRef: 'HEAD', rightRef: 'WORKING' }, onFallback() {} }
     const choice = () => find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice')
@@ -245,7 +246,7 @@ test('empty EventGraph defaults to populated functions while explicit empty sele
     expect(choice().props.value).toBe(emptyChoice.value)
   }
   for (const nodes of [[], [node()]]) {
-    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+    const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools })
     harness.slots[0] = { left: { status: 'absent' }, right: { status: 'ready', document: { status: 'complete', graphs: [populated, { ...empty, nodes }] } } }
     const tree = harness.render('BlueprintDiff', { repoPath: 'repo', request: { filePath: 'SaveGame.uasset', leftRef: 'ABSENT', rightRef: 'WORKING' }, onFallback() {} })
     expect(find(tree, e => e.props?.id === 'bp-graph-choice').props.value).toBe(nodes.length ? 'added:empty' : 'added:function')
@@ -269,7 +270,7 @@ test('rapid file changes discard obsolete results and cancel only their subscrip
   const pending = [], cancelled = [], unsupported = []
   const harness = component('src/components/diff/BlueprintDiff.tsx', {
     '@/ipc': { ipc: { blueprintCompare: (_, req) => new Promise(resolve => pending.push({ req, resolve })), blueprintCancel: async id => cancelled.push(id) } },
-    '@/lib/blueprintGraph': graphTools,
+    '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools,
   }, { crypto: require('node:crypto') })
   const props = filePath => ({ repoPath: 'repo', request: { filePath, leftRef: 'HEAD', rightRef: 'WORKING' }, onFallback() {}, onUnsupported: message => unsupported.push(message) })
   harness.render('BlueprintDiff', props('A.uasset'))
@@ -291,7 +292,7 @@ test('retry refreshes cached revisions and incomplete warnings are deduplicated'
   const result = { left: { status: 'ready', path: 'A.uasset', ref: 'INDEX', document: { status: 'partial', graphs: [partial] } }, right: { status: 'ready', path: 'A.uasset', ref: 'WORKING', document: { status: 'partial', graphs: [partial] } } }
   const harness = component('src/components/diff/BlueprintDiff.tsx', {
     '@/ipc': { ipc: { blueprintCompare: async (_, req) => { requests.push(req); return result }, blueprintCancel: async () => {} } },
-    '@/lib/blueprintGraph': graphTools,
+    '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools,
   }, { crypto: require('node:crypto') })
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   harness.render('BlueprintDiff', props)
@@ -301,7 +302,7 @@ test('retry refreshes cached revisions and incomplete warnings are deduplicated'
   const warning = find(tree, entry => entry.props?.className === 'bp-warning')
   const details = find(warning, entry => entry.type === 'details')
   expect(details.props.children[1]).toHaveLength(1)
-  expect(find(tree, entry => entry.props?.['aria-label'] === 'Graph change summary').props.children).toEqual(['0 decoded changes - Comparison incomplete'])
+  expect(find(tree, entry => entry.props?.['aria-label'] === 'Graph change summary').props.children).toEqual(['Incomplete comparison · No decoded graph changes'])
   find(warning, entry => entry.type === 'button').props.onClick()
   harness.render('BlueprintDiff', props)
   harness.effects.forEach(effect => effect())
@@ -315,16 +316,16 @@ test('graph dropdown uses compact change counts and preserves unavailable status
   const moved = node(); moved.x += 20
   const left = [makeGraph('Same'), makeGraph('Edit'), makeGraph('Layout'), makeGraph('Removed'), { ...makeGraph('Partial'), complete: false }]
   const right = [makeGraph('Same'), makeGraph('Edit', [modified]), makeGraph('Layout', [moved]), makeGraph('Added'), { ...makeGraph('Partial'), complete: false }]
-  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools })
   harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs: left } }, right: { status: 'ready', document: { status: 'complete', graphs: right } } }
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   const labels = () => find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items.map(e => e.name + (e.detail ? ' ' + e.detail : ''))
-  expect(labels()).toEqual(['Edit (1)', 'Layout (1)', 'Removed removed', 'Partial', 'Added added'])
+  expect(labels()).toEqual(['Edit 1', 'Layout 1 layout', 'Removed removed', 'Partial', 'Added added'])
   expect(find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.value).toBe('Edit')
   const filter = () => find(harness.render('BlueprintDiff', props), e => e.type === 'input' && e.props.type === 'checkbox')
   expect(filter().props.checked).toBe(true)
   filter().props.onChange({ target: { checked: false } })
-  expect(labels()).toEqual(['Edit (1)', 'Layout (1)', 'Removed removed', 'Partial', 'Added added', 'Same No changes'])
+  expect(labels()).toEqual(['Edit 1', 'Layout 1 layout', 'Removed removed', 'Partial', 'Added added', 'Same No changes'])
   expect(find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items.at(-1).muted).toBe(true)
   const items = find(harness.render('BlueprintDiff', props), e => e.props?.id === 'bp-graph-choice').props.items
   expect(items.find(e => e.name === 'Edit').color).toBe('var(--lg-warning)')
@@ -341,7 +342,7 @@ test('graph dropdown uses compact change counts and preserves unavailable status
 
 test('unchanged-only comparisons explain the empty filter and single assets remain browsable', () => {
   const graphs = [graph([node()])]
-  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintGraph': graphTools })
+  const harness = component('src/components/diff/BlueprintDiff.tsx', { '@/lib/blueprintChanges': changeTools, '@/lib/blueprintGraph': graphTools })
   harness.slots[0] = { left: { status: 'ready', document: { status: 'complete', graphs } }, right: { status: 'ready', document: { status: 'complete', graphs } } }
   const props = { repoPath: 'repo', request: { filePath: 'A.uasset', leftRef: 'INDEX', rightRef: 'WORKING' }, onFallback() {} }
   const choice = tree => find(tree, e => e.props?.id === 'bp-graph-choice').props

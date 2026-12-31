@@ -47,6 +47,16 @@ export interface BlueprintDocument {
   graphs: BlueprintGraph[]
   diagnostics: string[]
   assetReview?: UnrealAssetDocument
+  /** Picture the Unreal editor saved with the asset. */
+  thumbnail?: { mime: 'image/png' | 'image/jpeg'; data: string }
+}
+/** Simplified level from saved packages. Arrays are base64: Float32 positions/matrices, Int32 indices/actors. */
+export interface LevelOverview {
+  schemaVersion: 1
+  meshes: Array<{ name: string; exact: boolean; simplified: boolean; vertexCount: number; triangleCount: number; positions: string; indices: string; matrices: string; actors: string }>
+  actors: Array<{ id: string; label: string }>
+  stats: { placements: number; placeholders: number; omitted: number; triangles: number; packages: number; totalPackages: number; failed: number; actorMs: number; totalMs: number }
+  skipped: Record<string, number>
 }
 export interface UnrealAssetObject {
   references?: Array<{ propertyPath: string; target: string; className: string }>
@@ -98,6 +108,8 @@ export interface BlueprintRequest {
   sceneLod?: number
   nativeGeometry?: boolean
   nativeGeometrySide?: 'left' | 'right'
+  /** Read saved mesh data directly or not at all; never start Unreal. */
+  nativeGeometryFast?: boolean
   externalActors?: boolean
   knownDocuments?: string[]
   force?: boolean
@@ -131,7 +143,17 @@ export interface NativeMeshGeometry {
   reason?: string
   diagnostics: string[]
   totalLods: number
-  lods: Array<{ index: number; vertexCount: number; triangleCount: number; vertices: [number, number, number][]; indices: number[]; reason?: string }>
+  lods: Array<{ index: number; vertexCount: number; triangleCount: number; vertices: [number, number, number][]; indices: number[]; reason?: string
+    /** Base64 Float32 texture coordinates per triangle corner, and Int32 material slot per triangle. */
+    uvs?: string; slots?: string }>
+  /** Material slots in saved order. Only direct reads provide them. */
+  materials?: Array<{ name: string; package: string | null }>
+}
+/** Approximate base color of materials, read from the files on disk. Textures are keyed by package. */
+export interface MeshMaterials {
+  schemaVersion: 1
+  materials: Array<{ package: string; texture?: string; color?: number[]; reason?: string }>
+  textures: Record<string, { mime: 'image/png' | 'image/jpeg'; data: string }>
 }
 export interface ExternalActorPackage { left: BlueprintSide; right: BlueprintSide }
 export interface ExternalActorReview {

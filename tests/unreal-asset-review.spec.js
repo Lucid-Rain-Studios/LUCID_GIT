@@ -71,6 +71,9 @@ test('shared browser review inspects values, changes, deleted sides, map positio
   const errors = []; page.on('pageerror', error => errors.push(error.message))
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
+    await expect(page.locator('.bpc-change')).toContainText('Value: 1 → 2')
+    await page.getByRole('button', { name: /^Serialized details/ }).click()
     await expect(page.getByText('~ 1 modified')).toBeVisible()
     await page.locator('.uar-row').click()
     await expect(page.locator('.uar-before')).toHaveText('1'); await expect(page.locator('.uar-after')).toHaveText('2')
@@ -87,7 +90,7 @@ test('shared browser review inspects values, changes, deleted sides, map positio
     await page.evaluate(() => { window.result.right = { status: 'absent', ref: 'WORKING' } })
     await page.getByRole('button', { name: 'Retry', exact: true }).click()
     await page.getByRole('button', { name: 'Changes', exact: true }).click()
-    await expect(page.getByText('− 1 removed')).toBeVisible()
+    await expect(page.locator('.bpc-change')).toContainText('Removed')
     await page.getByRole('button', { name: 'Contents', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Base', exact: true })).toHaveAttribute('aria-pressed', 'true')
     expect(await page.evaluate(() => window.calls.length)).toBe(2)

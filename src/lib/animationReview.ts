@@ -1,4 +1,5 @@
 import type { BlueprintGraph, BlueprintNode } from '../../electron/blueprintTypes'
+import { blueprintNodeTitle } from './blueprintNames'
 
 /** Resolve only an exact, unique graph in the already captured package. */
 export function boundGraphs(node: BlueprintNode, graphs: BlueprintGraph[]) {
@@ -10,12 +11,7 @@ export function boundGraphs(node: BlueprintNode, graphs: BlueprintGraph[]) {
   })
 }
 
-export function animationNodeName(node: BlueprintNode): string {
-  if (node.classPath === '/Script/AnimGraph.AnimStateEntryNode') return 'Entry'
-  if (node.classPath === '/Script/AnimGraph.AnimStateAliasNode' && typeof node.properties.StateAliasName === 'string') return node.properties.StateAliasName
-  if (['/Script/AnimGraph.AnimStateNode', '/Script/AnimGraph.AnimStateConduitNode'].includes(node.classPath) && typeof node.properties.BoundGraph === 'string' && node.properties.BoundGraph !== 'None') return node.properties.BoundGraph.split('.').pop() || node.title
-  return node.title
-}
+export { blueprintNodeTitle as animationNodeName }
 
 export function animationStateMachine(graph: BlueprintGraph, graphs: BlueprintGraph[]) {
   const nodes = graph.nodes.slice(0, 500)
@@ -44,7 +40,7 @@ export function animationStateMachine(graph: BlueprintGraph, graphs: BlueprintGr
       const aliases = node.properties.AliasedStateNodes
       const paths = kind === 'Alias' && aliases && typeof aliases === 'object' ? Object.values(aliases).slice(0, 100) : []
       const members = paths.map(path => ({ path: typeof path === 'string' ? path : 'Unsupported saved member', node: member(path) }))
-      return { node, kind, members, name: transition ? `${from ? animationNodeName(from) : 'Unresolved source'} → ${to ? animationNodeName(to) : 'Unresolved target'}` : animationNodeName(node), links: boundGraphs(node, graphs) }
+      return { node, kind, members, name: transition ? `${from ? blueprintNodeTitle(from) : 'Unresolved source'} → ${to ? blueprintNodeTitle(to) : 'Unresolved target'}` : blueprintNodeTitle(node), links: boundGraphs(node, graphs) }
     }),
   }
 }

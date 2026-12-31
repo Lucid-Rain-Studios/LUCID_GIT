@@ -1,9 +1,18 @@
 import type { BlueprintGraph, BlueprintNode } from '@/ipc'
+import { blueprintNodeTitle } from './blueprintNames'
 
 export type NodeChange = 'added' | 'removed' | 'modified' | 'moved' | 'commented'
 export interface GraphChange { id: string; kind: NodeChange; title: string; left?: BlueprintNode; right?: BlueprintNode; commentChanged?: boolean; layoutChanged?: boolean }
-export interface WireChange { id: string; kind: 'added' | 'removed' | 'modified'; category: string }
+export interface WireEnd { node: string; pin: string }
+export interface WireChange { id: string; kind: 'added' | 'removed' | 'modified'; category: string; from: WireEnd; to: WireEnd }
 export interface GraphPair { key: string; name: string; left?: BlueprintGraph; right?: BlueprintGraph; matchedByName: boolean }
+
+/** "Idle → Run" for a transition node, from the states it is wired to. */
+export function transitionTitle(node: BlueprintNode, graph?: BlueprintGraph): string | undefined {
+  const state = (direction: string) => { const link = node.pins.find(pin => pin.direction === direction && pin.links.length)?.links[0]; const target = link && graph?.nodes.find(other => other.id === link.node); return target && blueprintNodeTitle(target) }
+  const from = state('input'), to = state('output')
+  return from && to ? `${from} → ${to}` : undefined
+}
 
 export function pairGraphs(left: BlueprintGraph[], right: BlueprintGraph[]): GraphPair[] {
   const unused = new Set(right)
@@ -15,21 +24,35 @@ export function pairGraphs(left: BlueprintGraph[], right: BlueprintGraph[]): Gra
     return { key: l.id || l.path, name: l.name === r?.name || !r ? l.name : `${l.name} → ${r.name}`, left: l, right: r, matchedByName: !!r && !byId }
   })
   for (const r of unused) pairs.push({ key: 'added:' + (r.id || r.path), name: r.name, left: undefined, right: r, matchedByName: false })
+  // Every transition graph is saved as "Transition". Name it after the states it joins.
+  const machines = pairs.flatMap(pair => pair.right ?? pair.left!).filter(graph => graph.kind === 'state-machine')
+  if (machines.length) for (const pair of pairs) {
+    const graph = pair.right ?? pair.left!
+    if (graph.kind !== 'transition') continue
+    for (const machine of machines) {
+      const owner = machine.nodes.find(node => node.properties.BoundGraph === graph.path)
+      if (owner?.classPath.endsWith('AnimStateTransitionNode')) pair.name = transitionTitle(owner, machine) ?? pair.name
+    }
+  }
   return pairs
 }
 
+// Plain comparison: locale collation dominated large graph comparisons.
+const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+const byKey = (a: [string, unknown], b: [string, unknown]) => byText(a[0], b[0])
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
-  if (value && typeof value === 'object') return '{' + Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => JSON.stringify(key) + ':' + canonical(v)).join(',') + '}'
+  if (value && typeof value === 'object') return '{' + Object.entries(value).sort(byKey).map(([key, v]) => JSON.stringify(key) + ':' + canonical(v)).join(',') + '}'
   return JSON.stringify(value) ?? 'null'
 }
 const presentationProperties = new Set(['NodePosX', 'NodePosY', 'NodeWidth', 'NodeHeight', 'NodeGuid', 'NodeComment',
-  'AdvancedPinDisplay', 'bCommentBubblePinned', 'bCommentBubbleVisible', 'bCommentBubbleMakeVisible'])
+  'AdvancedPinDisplay', 'CachedRotation', 'bCommentBubblePinned', 'bCommentBubbleVisible', 'bCommentBubbleMakeVisible'])
 
 // Parent/sub-pin/pass-through references retain package export indices in the
 // reader response. Export ordering can change on save; compare proven targets
 // by node GUID + pin GUID instead. Keep unresolved/ambiguous references intact.
-function pinReferences(graph?: BlueprintGraph) {
+export type PinReferences = (value: unknown) => unknown
+export function pinReferences(graph?: BlueprintGraph) {
   const exports = new Map<number, BlueprintNode>(), duplicates = new Set<number>()
   const pinIds = new Map<BlueprintNode, Set<string>>()
   for (const node of graph?.nodes ?? []) {
@@ -50,6 +73,20 @@ function pinReferences(graph?: BlueprintGraph) {
   }
 }
 
+// Unreal writes the same default in several ways: "0.000000" and "0.0", or "None" and nothing.
+function defaultValue(value: unknown, category: string): unknown {
+  if (typeof value !== 'string' || category === 'string' || category === 'text') return value
+  if (value === 'None' || value === '()') return ''
+  return value.replace(/(^|[=,(])([+-]?\d+\.\d*?)0*(?=$|[,)])/g, (_, start, number) => start + number.replace(/\.$/, ''))
+}
+// Only the shown/hidden choice is the user's; labels and tooltips are copied from the struct.
+function shownPins(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(item => {
+    const saved = item && typeof item === 'object' ? (item as Record<string, unknown>).ShowPinForProperties ?? item : item
+    return saved && typeof saved === 'object' ? { PropertyName: (saved as Record<string, unknown>).PropertyName, bShowPin: (saved as Record<string, unknown>).bShowPin } : item
+  }) : value
+}
+
 function semanticValues(node: BlueprintNode, reference: (value: unknown) => unknown) {
   const properties = Object.fromEntries(Object.entries(node.properties).filter(([key]) => {
     if (presentationProperties.has(key)) return false
@@ -57,7 +94,7 @@ function semanticValues(node: BlueprintNode, reference: (value: unknown) => unkn
     if (key === 'ErrorType' || key === 'ErrorMsg') return node.properties.bHasCompilerMessage === true
     if (key === 'bHasCompilerMessage') return node.properties[key] === true
     return true
-  }))
+  }).map(([key, value]) => [key, key === 'ShowPinForProperties' ? shownPins(value) : value]))
   const referenced = new Set(node.pins.flatMap(pin => [pin.parent, pin.passThrough, ...(Array.isArray(pin.subPins) ? pin.subPins : []), ...pin.links.filter(link => link.node === node.id).map(link => link.pin)])
     .map(value => typeof value === 'string' ? value : value && typeof value === 'object' ? (value as { pin?: string }).pin : undefined).filter(Boolean))
   const pins = node.pins.map(pin => {
@@ -65,14 +102,18 @@ function semanticValues(node: BlueprintNode, reference: (value: unknown) => unkn
     // Reconstructing a Blueprint can regenerate an unused hidden pin's GUID.
     // Its type/default/flags still matter; a connected or referenced ID does too.
     const unusedHidden = !!(pin.flags & 1) && !links.length && !(Array.isArray(pin.subPins) && pin.subPins.length) && !pin.parent && !pin.passThrough && !referenced.has(pin.id)
-    return { ...rest, type: { ...pin.type, category: pin.type.category.toLowerCase(), subcategory: pin.type.subcategory?.toLowerCase() }, id: unusedHidden ? undefined : pin.id, tooltip: undefined,
+    return { ...rest, type: { ...pin.type, category: pin.type.category.toLowerCase(), subcategory: pin.type.subcategory?.toLowerCase() }, id: unusedHidden ? undefined : pin.id, tooltip: undefined, defaultValue: defaultValue(pin.defaultValue, pin.type.category.toLowerCase()), defaultObject: pin.defaultObject === 'None' ? undefined : pin.defaultObject, autogeneratedDefault: undefined, sourceIndex: undefined, // Unreal recomputes these.
       parent: reference(pin.parent), passThrough: reference(pin.passThrough),
       subPins: Array.isArray(pin.subPins) ? pin.subPins.map(reference) : pin.subPins,
-      links: links.map(link => ({ node: link.node, pin: link.pin })).sort((a, b) => canonical(a).localeCompare(canonical(b))) }
-  }).sort((a, b) => canonical(a).localeCompare(canonical(b)))
+      links: links.map(link => ({ node: link.node, pin: link.pin })).sort((a, b) => byText(a.node + ':' + a.pin, b.node + ':' + b.pin)) }
+  })
+  // Only hidden pins without an identity need their content to order them.
+  const order = new Map(pins.map(pin => [pin, pin.id ?? '~' + canonical(pin)]))
+  pins.sort((a, b) => byText(order.get(a)!, order.get(b)!))
   return { class: node.classPath, properties, pins }
 }
-export function blueprintNodeValues(node: BlueprintNode, graph?: BlueprintGraph) { return semanticValues(node, pinReferences(graph)) }
+/** Pass one `pinReferences(graph)` to every node of a graph; building it visits all nodes. */
+export function blueprintNodeValues(node: BlueprintNode, references: PinReferences) { return semanticValues(node, references) }
 export function graphChanges(pair: GraphPair): GraphChange[] {
   const result: GraphChange[] = [], right = new Map(pair.right?.nodes.map(n => [n.id, n]) ?? [])
   const leftReference = pinReferences(pair.left), rightReference = pinReferences(pair.right)
@@ -95,24 +136,24 @@ export function graphChanges(pair: GraphPair): GraphChange[] {
 
 // Undirected endpoint identity deduplicates reciprocal serialized pin links.
 export function wireId(node: string, pin: string, otherNode: string, otherPin: string): string {
-  return JSON.stringify([[node, pin], [otherNode, otherPin]].sort((a, b) => canonical(a).localeCompare(canonical(b))))
+  return JSON.stringify([[node, pin], [otherNode, otherPin]].sort((a, b) => byText(a[0], b[0]) || byText(a[1], b[1])))
 }
 export function wireChanges(pair: GraphPair): WireChange[] {
   if (pair.left?.complete === false || pair.right?.complete === false) return []
   const connections = (graph?: BlueprintGraph) => {
-    const result = new Map<string, string>(), nodes = new Map(graph?.nodes.map(n => [n.id, n]) ?? [])
+    const result = new Map<string, Omit<WireChange, 'id' | 'kind'>>(), nodes = new Map(graph?.nodes.map(n => [n.id, n]) ?? [])
     for (const node of nodes.values()) for (const pin of node.pins) for (const link of pin.links) {
       const target = link.node ? nodes.get(link.node) : undefined
       if (!node.complete || !target?.complete || !target.pins.some(p => p.id === link.pin)) continue
       const id = wireId(node.id, pin.id, target.id, link.pin)
-      if (pin.direction === 'output' || !result.has(id)) result.set(id, pin.type.category)
+      if (pin.direction === 'output' || !result.has(id)) result.set(id, { category: pin.type.category, from: { node: node.id, pin: pin.id }, to: { node: target.id, pin: link.pin } })
     }
     return result
   }
   const left = connections(pair.left), right = connections(pair.right)
-  return [...Array.from(left, ([id, category]) => ({ id, category, kind: 'removed' as const })).filter(c => !right.has(c.id)),
-    ...Array.from(right, ([id, category]) => ({ id, category, kind: 'added' as const })).filter(c => !left.has(c.id)),
-    ...Array.from(right, ([id, category]) => ({ id, category, kind: 'modified' as const })).filter(c => left.has(c.id) && left.get(c.id) !== c.category)]
+  return [...Array.from(left, ([id, wire]) => ({ id, ...wire, kind: 'removed' as const })).filter(c => !right.has(c.id)),
+    ...Array.from(right, ([id, wire]) => ({ id, ...wire, kind: 'added' as const })).filter(c => !left.has(c.id)),
+    ...Array.from(right, ([id, wire]) => ({ id, ...wire, kind: 'modified' as const })).filter(c => left.has(c.id) && left.get(c.id)!.category !== c.category)]
 }
 const quote = (value: string) => JSON.stringify(value)
 const shortReferenceName = (path: string) => path.slice(Math.max(path.lastIndexOf('.'), path.lastIndexOf(':'), path.lastIndexOf('/')) + 1) || path

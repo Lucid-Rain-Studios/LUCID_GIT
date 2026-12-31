@@ -41,6 +41,7 @@ for (const [kind,assetClass] of [['texture','Texture2D'],['material','Material']
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`)
     await expect(page.getByText('Reading saved asset revisions…',{exact:true})).toHaveCount(0)
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
     await expect(page.getByText('No differences in decoded objects/properties. Other package data may still differ.',{exact:true})).toBeVisible()
     await page.getByRole('button',{name:'Preview',exact:true}).click()
     await expect(page.getByRole('region',{name:kind==='texture'?'Texture preview':'Material preview',exact:true})).toBeVisible()

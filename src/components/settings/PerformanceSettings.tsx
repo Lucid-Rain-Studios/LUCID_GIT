@@ -19,7 +19,7 @@ const minutes = (n: number): Choice => ({ label: n >= 120 && n % 60 === 0 ? `Eve
 
 const GROUPS: SettingGroup[] = [
   { title: 'Previews', rows: [
-    { key: 'previews', label: 'Engine previews', hint: 'Unreal 3D scene, mesh export and render viewers. Saved-data views are always available.',
+    { key: 'previews', label: 'Engine previews', hint: 'Unreal 3D scene, level, mesh export and render viewers. Click to load still shows static meshes at once, because they are read without Unreal.',
       choices: [{ label: 'Off', value: 'off' }, { label: 'Click to load', value: 'click' }, { label: 'Open automatically', value: 'auto' }] },
     { key: 'thumbnails', label: 'Thumbnails', hint: 'Images embedded in assets, shown in file details and version history.',
       choices: [{ label: 'Off', value: 'off' }, { label: 'Selected file only', value: 'selected' }, { label: 'Selected + last 10 versions', value: 'history' }] },

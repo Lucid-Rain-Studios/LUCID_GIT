@@ -36,7 +36,7 @@ test('authored entry bounds preserve aggregate saved arrays and opaque parameter
   const { entries, omitted } = stateTreeEntries([large])
   expect(entries).toHaveLength(5000); expect(omitted).toBeGreaterThan(0)
   const changed = { ...large, properties: { ...large.properties, Tasks: [...large.properties.Tasks.slice(0, -1), task(5011, 9000)] } }
-  expect(assetChanges({ left: side([large]), right: side([changed]) }).some(change => change.properties.some(field => field.path === 'Tasks'))).toBe(true)
+  expect(assetChanges({ left: side([large]), right: side([changed]) }).some(change => change.properties.some(field => /^Tasks\b/.test(field.path)))).toBe(true)
 })
 
 test('real saved StateTree preserves arrays, typed tasks and edited copied instance data', () => {
