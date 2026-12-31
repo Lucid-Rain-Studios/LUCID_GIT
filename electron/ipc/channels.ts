@@ -131,6 +131,7 @@ export const CHANNELS = {
 
   // Unreal
   UE_DETECT:               'ue:detect',
+  UE_OPEN_IN_EDITOR:       'ue:open-in-editor',
   UE_SETUP_STATUS:         'ue:setup-status',
   UE_TEMPLATES:            'ue:templates',
   UE_WRITE_GITATTRIBUTES:  'ue:write-gitattributes',

@@ -364,7 +364,7 @@ test('Blueprint file action accepts any uasset name, preserves revisions and exc
   const opened=[],closed=[]
   const harness=component('src/components/shared/BlueprintFileAction.tsx',{'@/stores/assetViewerStore':{useAssetViewerStore:selector=>selector({openBlueprint:(...args)=>opened.push(args)})}})
   for(const [filePath,revision] of [['Ordinary.UASSET',undefined],['Content/M_VisualScript.uasset','INDEX'],['Historical.uasset','a'.repeat(40)],['Content/World.umap','HEAD']]) {
-    const item=harness.render('BlueprintFileAction',{repoPath:'repo',filePath,revision,onClose:()=>closed.push(true)})
+    const item=find(harness.render('BlueprintFileAction',{repoPath:'repo',filePath,revision,onClose:()=>closed.push(true)}),node=>node.props?.label)
     expect(item.props.label).toBe('Open Unreal asset details');item.props.onClick()
     expect(opened.at(-1)).toEqual(['repo',filePath,revision??'WORKING'])
   }

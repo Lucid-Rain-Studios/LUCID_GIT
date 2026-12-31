@@ -102,7 +102,7 @@ async function readEngine(dir: string): Promise<EngineInfo | null> {
   } catch { return null } // stale registration, or not an engine
 }
 
-async function editorRunning(): Promise<boolean> {
+export async function editorRunning(): Promise<boolean> {
   const output = await run('tasklist', ['/fo', 'csv', '/nh'])
   return /^"(UnrealEditor|UE4Editor)[^"]*\.exe"/im.test(output)
 }

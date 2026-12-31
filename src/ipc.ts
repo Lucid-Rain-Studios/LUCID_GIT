@@ -893,6 +893,7 @@ export interface LucidGitAPI {
 
   // Unreal
   ueDetect: (repoPath: string) => Promise<UEProject | null>
+  ueOpenInEditor: (repoPath: string, filePath: string) => Promise<void>
   ueSetupStatus: (repoPath: string) => Promise<UESetupStatus>
   ueTemplates: () => Promise<{ gitattributes: string; gitignore: string }>
   ueWriteGitattributes: (repoPath: string) => Promise<void>
