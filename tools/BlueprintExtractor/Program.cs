@@ -55,6 +55,11 @@ if (args.Length == 1 && args[0] == "--worker")
                     ? MaterialReader.Read(request["packages"]!.Values<string>().OfType<string>().Take(64).ToArray(), Folders(), Math.Clamp(request.Value<int>("size"), 64, 2048), request.Value<bool>("detail"), request.Value<bool>("files"), request["held"]?.Values<string>().OfType<string>().ToHashSet())
                     : geometry == "shapes"
                     ? MeshReader.Shapes(request["packages"]!.Values<string>().OfType<string>().Take(32).ToArray(), request["limits"]!.Values<int>().ToArray(), Folders())
+                    : geometry == "animation"
+                    ? AnimationReader.Read(request.Value<string>("before"), request.Value<string>("after"), Folders(), Math.Clamp(request.Value<int>("maxTriangles"), 1, 200_000),
+                        (request["meshes"] as JObject)?.Properties().ToDictionary(item => item.Name, item => item.Value.Value<string>()!, StringComparer.OrdinalIgnoreCase))
+                    : geometry == "animation-meshes"
+                    ? MeshFinder.Find(request["skeletons"]!.Values<string>().OfType<string>().Take(8).ToArray(), request["roots"]!.Values<string>().OfType<string>().ToArray(), Folders(), Need("index"), Math.Clamp(request.Value<double>("seconds"), .1, 20))
                     : MeshReader.Surface(Need("file"), Math.Clamp(request.Value<int>("maxTriangles"), 0, 500_000)) };
             }
             else response = new JObject { ["id"] = id, ["document"] = Extract(request.Value<string>("file") ?? throw new InvalidDataException("Missing asset path."), request.Value<bool>("packagesOnly")) };

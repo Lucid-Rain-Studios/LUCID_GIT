@@ -13,14 +13,14 @@ import { execSafe, withGitTimeout } from '../util/dugite-exec'
 import { owningMapCandidate } from '../util/external-actors'
 import { changedPackages, confirmsMapOwnership, discoverExternalActors, emptyExternalReview, estimatedCaptureBytes, mutableActorStamp } from './ExternalActorReview'
 import { withRepoSlot as claimRepoSlot } from '../util/repo-gate'
-import type { BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide, LevelMaterials, LevelMaterialsRequest, LevelOverview, LevelRequest, SurfaceMaterial } from '../blueprintTypes'
+import type { AnimationRequest, AnimationReview, BlueprintComparison, BlueprintDocument, BlueprintRequest, BlueprintSide, LevelMaterials, LevelMaterialsRequest, LevelOverview, LevelRequest, SurfaceMaterial } from '../blueprintTypes'
 
 /** Names this work in "repository is busy" messages and logs. */
 const withRepoSlot = <T>(repo: string, kind: 'read' | 'write', fn: () => Promise<T>): Promise<T> =>
   claimRepoSlot(repo, kind, fn, undefined, 'asset review')
 
 const EXTRACTOR_VERSION = '17-widget-event-graphs-arrays-v1-uassetapi-3228c1e8-utf8'
-const READER_VERSION = 18
+const READER_VERSION = 19
 const MAX_BYTES = 256 * 1024 * 1024
 const MAX_CACHE_BYTES = 256 * 1024 * 1024
 /** Earlier and later versions of edited materials and textures, for one batch of a level. */
@@ -202,6 +202,35 @@ export class BlueprintRevisionService {
         }
         return fastGeometryService.level(repo, files[after.copy ? 1 : 0], { before: before.copy, after: after.copy }, changed, signal, req.surfaces)
       }, 120_000, 'Level overview read')
+    } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
+  }
+
+  /** Both compared revisions of an animation sequence, ready to play. */
+  async animation(repoPath: string, req: AnimationRequest, signal?: AbortSignal): Promise<AnimationReview> {
+    if (this.stopping) throw new Error('Blueprint reader is shutting down.')
+    if (!req || typeof repoPath !== 'string') throw new Error('Invalid animation request.')
+    const files = [req.oldPath ?? req.filePath, req.filePath], refs = [req.leftRef, req.rightRef]
+    files.forEach(validatePath); refs.forEach(validateRef)
+    const repo = await fs.realpath(repoPath)
+    await fs.mkdir(this.cacheDirectory, { recursive: true })
+    const directory = await fs.mkdtemp(path.join(this.cacheDirectory, 'animation-read-'))
+    try {
+      return await withGitTimeout(async () => {
+        const [before, after] = await Promise.all((['before', 'after'] as const).map(async (name, index) => {
+          const snapshot = await withRepoSlot(repo, 'read', () => this.resolveSide(repo, files[index], refs[index], signal))
+          if ('status' in snapshot) return { reason: snapshot.status === 'absent' ? undefined : snapshot.reason }
+          const copy = path.join(directory, name + path.extname(files[index]))
+          const side = await this.loadSide(repo, files[index], snapshot.resolved, refs[index], snapshot.companionResolved, snapshot.companionIdentity, undefined, MAX_BYTES, signal, false, copy)
+          return side.status === 'ready' ? { copy } : { reason: side.reason }
+        }))
+        if (signal?.aborted) throw new Error('Animation preview cancelled.')
+        if (!before.copy && !after.copy) throw new Error(after.reason ?? before.reason ?? 'This animation is absent in both revisions.')
+        const review = await fastGeometryService.animation(repo, files[after.copy ? 1 : 0], { before: before.copy, after: after.copy }, signal, req.meshes)
+        // An unreadable revision must not look like an absent one.
+        if (!before.copy && before.reason) review.left = { reason: before.reason }
+        if (!after.copy && after.reason) review.right = { reason: after.reason }
+        return review
+      }, 60_000, 'Animation read')
     } finally { await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
   }
 

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CHANNELS } from './ipc/channels'
 import type { RecoveryGitTask } from './indexRecoveryTypes'
-import type { BlueprintRequest, LevelMaterialsRequest, LevelRequest } from './blueprintTypes'
+import type { AnimationMeshesRequest, AnimationRequest, BlueprintRequest, LevelMaterialsRequest, LevelRequest } from './blueprintTypes'
 
 const api = {
   openMergeWindow: (context: import('./mergeWindowTypes').MergeWindowContext): Promise<void> =>
@@ -40,6 +40,8 @@ const api = {
   levelOverview: (repoPath: string, request: LevelRequest) => ipcRenderer.invoke(CHANNELS.LEVEL_OVERVIEW, repoPath, request),
   levelMaterials: (repoPath: string, request: LevelMaterialsRequest) => ipcRenderer.invoke(CHANNELS.LEVEL_MATERIALS, repoPath, request),
   levelShapes: (repoPath: string, filePath: string, packages: string[], limits: number[]) => ipcRenderer.invoke(CHANNELS.LEVEL_SHAPES, repoPath, filePath, packages, limits),
+  animationReview: (repoPath: string, request: AnimationRequest) => ipcRenderer.invoke(CHANNELS.ANIMATION_REVIEW, repoPath, request),
+  animationMeshes: (repoPath: string, request: AnimationMeshesRequest) => ipcRenderer.invoke(CHANNELS.ANIMATION_MESHES, repoPath, request),
   meshMaterials: (repoPath: string, filePath: string, packages: string[], size?: number) => ipcRenderer.invoke(CHANNELS.MESH_MATERIALS, repoPath, filePath, packages, size),
   nativeSceneRead: (key: string) => ipcRenderer.invoke(CHANNELS.NATIVE_SCENE_READ, key),
   diagnoseIndex: (repoPath: string) => ipcRenderer.invoke(CHANNELS.GIT_INDEX_DIAGNOSE, repoPath),

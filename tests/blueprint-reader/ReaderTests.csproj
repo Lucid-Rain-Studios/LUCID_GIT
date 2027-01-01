@@ -5,5 +5,6 @@
     <Compile Include="../../tools/BlueprintExtractor/TaggedExportRecovery.cs" Link="TaggedExportRecovery.cs" />
     <Compile Include="../../tools/BlueprintExtractor/AssetExtractor.cs" Link="AssetExtractor.cs" />
     <Compile Include="../../tools/BlueprintExtractor/GraphExtractor.cs" Link="GraphExtractor.cs" />
+    <Compile Include="../../tools/BlueprintExtractor/BoneKeys.cs" Link="BoneKeys.cs" />
   </ItemGroup>
 </Project>

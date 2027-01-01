@@ -167,6 +167,15 @@
 .uar-level-field { position:relative; flex:1; min-height:320px; border:1px solid var(--lg-border); border-radius:6px; overflow:hidden; background:var(--lg-bg-primary); }
 .uar-level-field canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
 .uar-level-field canvas:focus-visible { outline:2px solid var(--lg-accent); outline-offset:-2px; }
+.uar-mesh-picker { display:flex; flex-direction:column; gap:6px; }
+.uar-mesh-list { display:flex; flex-direction:column; max-height:260px; overflow:auto; }
+.uar-mesh-list button { display:flex; flex-direction:column; align-items:flex-start; gap:1px; padding:5px 8px; border:0; border-radius:4px; background:none; color:var(--lg-text-primary); font:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+.uar-mesh-list button:hover { background:color-mix(in srgb,var(--lg-accent) 12%,transparent); }
+.uar-mesh-list button[aria-pressed=true] { background:color-mix(in srgb,var(--lg-accent) 22%,transparent); }
+.uar-mesh-list small, .uar-mesh-picker > small { color:var(--lg-text-secondary); }
+.uar-playback { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.uar-playback input[type=range] { flex:1 1 160px; min-width:120px; accent-color:var(--lg-accent); }
+.uar-playback-clock { min-width:170px; color:var(--lg-text-secondary); font-size:11px; font-variant-numeric:tabular-nums; }
 .uar-level-help { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); box-sizing:border-box; padding:4px 8px; border-radius:4px; background:color-mix(in srgb, var(--lg-bg-primary) 80%, transparent); display:flex; flex-wrap:wrap; gap:2px 12px; font-size:10px; color:var(--lg-text-secondary); pointer-events:none; }
 .uar-level-help b { color:var(--lg-text-primary); font-weight:600; }
 .uar-thumbnail { margin:8px 0; display:flex; align-items:center; gap:12px; }

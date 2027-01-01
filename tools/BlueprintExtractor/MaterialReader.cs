@@ -33,6 +33,10 @@ sealed class PackageFolders(Dictionary<string, string> mounts, Dictionary<string
         return null;
     });
 
+    /// <summary>Package name of a file below one of the folders.</summary>
+    public string? PackageOf(string file) => folders.Where(item => file.StartsWith(item.Value, StringComparison.OrdinalIgnoreCase)).OrderByDescending(item => item.Value.Length)
+        .Select(item => item.Key + Path.ChangeExtension(file[item.Value.Length..], null).Replace('\\', '/')).FirstOrDefault();
+
     string? Find(string package)
     {
         var end = package.IndexOf('/', 1);

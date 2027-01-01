@@ -12,7 +12,7 @@ import { previewLocalization } from '../services/LocalizationService'
 import { blueprintRevisionService } from '../services/BlueprintRevisionService'
 import { nativeSceneService } from '../services/NativeSceneService'
 import { fastGeometryService } from '../services/FastGeometryService'
-import type { BlueprintRequest, LevelMaterialsRequest, LevelRequest } from '../blueprintTypes'
+import type { AnimationMeshesRequest, AnimationRequest, BlueprintRequest, LevelMaterialsRequest, LevelRequest } from '../blueprintTypes'
 import { presenceService } from '../services/PresenceService'
 import { firebasePresenceService, validateFirebaseConfig } from '../services/FirebasePresenceService'
 import { PresenceSession } from '../services/PresenceSession'
@@ -1400,6 +1400,8 @@ export function registerHandlers(blocksMergeWrite?: (sender: Electron.WebContent
   handle(CHANNELS.LEVEL_MATERIALS, (event, repoPath: string, request: LevelMaterialsRequest) => levelRead(event.sender, request.requestId, signal => blueprintRevisionService.levelMaterials(repoPath, request, signal)))
   handle(CHANNELS.LEVEL_SHAPES, (_event, repoPath: string, filePath: string, packages: string[], limits: number[]) => fastGeometryService.shapes(repoPath, filePath, packages, limits))
   handle(CHANNELS.MESH_MATERIALS, (_event, repoPath: string, filePath: string, packages: string[], size?: number) => fastGeometryService.materials(repoPath, filePath, packages, size))
+  handle(CHANNELS.ANIMATION_REVIEW, (event, repoPath: string, request: AnimationRequest) => levelRead(event.sender, request.requestId, signal => blueprintRevisionService.animation(repoPath, request, signal)))
+  handle(CHANNELS.ANIMATION_MESHES, (event, repoPath: string, request: AnimationMeshesRequest) => levelRead(event.sender, request.requestId, signal => fastGeometryService.animationMeshes(repoPath, request.filePath, request.skeletons, signal)))
   handle(CHANNELS.NATIVE_SCENE_READ, (_event, key: string) => nativeSceneService.read(key))
 
   handle(CHANNELS.ASSET_DIFF_PREVIEW, (_event, repoPath: string, filePath: string, leftRef: string, rightRef: string, editorBinaryOverride?: string) =>
