@@ -28,19 +28,25 @@ export function ChangeFilterChoice({ value, counts, onChange }: { value: ChangeF
 }
 
 /** Rarely used settings behind one button. */
-export function PreviewMenu({ label, children }: { label: string; children(close: () => void): ReactNode }) {
+export function PreviewMenu({ label, title, icon, onOpen, children }: { label: string; title?: string; icon?: ReactNode; onOpen?(open: boolean): void; children(close: () => void): ReactNode }) {
   const root = useRef<HTMLDetailsElement>(null)
   const close = () => { if (root.current) root.current.open = false }
+  // The panel hangs from the right end of its button. Near the left edge it moves right, so none of it is cut off.
+  const place = () => {
+    const panel = root.current?.querySelector<HTMLElement>('.uar-menu-panel'), edge = root.current?.closest('.uar')?.getBoundingClientRect().left ?? 0
+    if (!panel || !root.current?.open) return
+    panel.style.right = ''; panel.style.right = `${Math.min(0, panel.getBoundingClientRect().left - edge - 4)}px`
+  }
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close() }
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
   }, [])
-  return <details className="uar-menu" ref={root} onKeyDown={event => {
+  return <details className="uar-menu" ref={root} onToggle={event => { place(); onOpen?.(event.currentTarget.open) }} onKeyDown={event => {
     if (event.key !== 'Escape' || !root.current?.open) return
     event.preventDefault(); event.stopPropagation(); close(); root.current.querySelector('summary')?.focus()
   }}>
-    <summary className="lg-toolbar-control"><SlidersHorizontal size={14} aria-hidden="true"/><span>{label}</span></summary>
+    <summary className="lg-toolbar-control" title={title}>{icon ?? <SlidersHorizontal size={14} aria-hidden="true"/>}<span>{label}</span></summary>
     <div className="uar-menu-panel">{children(close)}</div>
   </details>
 }

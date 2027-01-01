@@ -197,6 +197,8 @@ export const CHANNELS = {
   LEVEL_MATERIALS:         'asset:level-materials',
   LEVEL_SHAPES:            'asset:level-shapes',
   MESH_MATERIALS:          'asset:mesh-materials',
+  ANIMATION_REVIEW:        'asset:animation-review',
+  ANIMATION_MESHES:        'asset:animation-meshes',
   NATIVE_SCENE_READ:       'asset:native-scene-read',
   ASSET_RENDER_THUMBNAIL:  'asset:render-thumbnail',
   ASSET_EXTRACT_METADATA:  'asset:extract-metadata',

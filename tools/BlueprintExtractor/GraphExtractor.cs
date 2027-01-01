@@ -10,7 +10,7 @@ using UAssetAPI.UnrealTypes;
 // source is embedded or required at runtime. Unsupported versions/tails are explicit.
 static class GraphExtractor
 {
-    const int ReaderVersion = 18;
+    const int ReaderVersion = 19;
     internal static bool IsBlueprintClass(string name) => name is "Blueprint" or "WidgetBlueprint" or "AnimBlueprint" or "EditorUtilityBlueprint" or "EditorUtilityWidgetBlueprint";
     static string Name(UAsset a, int index) => index switch {
         > 0 when index <= a.Exports.Count => a.Exports[index - 1].ObjectName.ToString(),

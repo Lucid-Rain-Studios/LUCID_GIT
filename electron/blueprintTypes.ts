@@ -186,6 +186,29 @@ export type LevelMaterialsRequest = Pick<LevelRequest, 'filePath' | 'oldPath' | 
 export type LevelLayer = 'foliage' | 'landscape' | 'lights'
 /** Closer shapes of meshes a level shows: as in LevelOverview, plus three signed bytes per triangle corner for normals. */
 export interface LevelShapes { schemaVersion: 1; meshes: Record<string, { triangleCount: number; positions: string; indices: string; normals: string; uvs?: string; slots?: string }> }
+/** Both revisions of an animation sequence, with the skeletons and meshes they are played on. */
+export interface AnimationRequest {
+  filePath: string; oldPath?: string; leftRef: string; rightRef: string; requestId?: string
+  /** Mesh to show for a skeleton, both by package. Others show their own preview mesh. */
+  meshes?: Record<string, string>
+}
+/** Meshes that use one of some skeletons. A large project is searched in slices: ask again until it is complete. */
+export interface AnimationMeshesRequest { filePath: string; skeletons: string[]; requestId?: string }
+export interface AnimationMeshes { schemaVersion: 1; complete: boolean; checked: number; total: number; meshes: { package: string; skeleton: string }[] }
+export interface AnimationClip {
+  /** Index into `rigs`. */
+  rig: number
+  frames: number; frameRate: number; seconds: number; rateScale: number; unknownBones: number; additive: boolean
+  /** Bones with keys, and the frames kept. Poses hold ten numbers per bone and kept frame: position, quaternion, scale. */
+  bones: number[]; samples: number[]; poses: string
+}
+export interface AnimationRig {
+  skeleton: string | null; mesh: string | null; meshPackage: string | null
+  /** Why no mesh, or another one than chosen, is shown. */
+  reason: string | null; bones: string[]; parents: number[]; rest: string
+  geometry?: { vertexCount: number; triangleCount: number; sourceTriangles: number; positions: string; indices: string; joints: string; weights: string }
+}
+export interface AnimationReview { schemaVersion: 1; left: AnimationClip | { reason: string } | null; right: AnimationClip | { reason: string } | null; rigs: AnimationRig[] }
 export interface MeshMaterials {
   schemaVersion: 1
   materials: SurfaceMaterial[]

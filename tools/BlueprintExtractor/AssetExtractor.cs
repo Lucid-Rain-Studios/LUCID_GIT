@@ -130,7 +130,7 @@ static class AssetExtractor {
     internal static JObject Extract(UAsset asset, string assetClass) {
         if (asset.Exports.Count > 20000) throw new InvalidDataException("Asset exceeds the 20,000 object review limit.");
         var objects = new JArray();
-        var referenceBudget = 8192;
+        var referenceBudget = 8192; var summarized = false;
         for (var i = 0; i < asset.Exports.Count; i++) {
             var export = asset.Exports[i];
             var diagnostics = new JArray();
@@ -141,10 +141,12 @@ static class AssetExtractor {
             var objectPath = GraphExtractor.ObjectPath(asset, i + 1);
             if (export is NormalExport normal) {
                 try {
-                    var saved = JToken.Parse(asset.SerializeJsonObject(normal.Data));
+                    var keys = BoneKeys.Summary(normal, field => SavedValue(asset, JToken.Parse(asset.SerializeJsonObject(field))));
+                    var saved = JToken.Parse(asset.SerializeJsonObject(keys == null ? normal.Data : normal.Data.Where(field => !BoneKeys.IsTracks(field)).ToList()));
                     properties = GraphExtractor.IsBlueprintClass(assetClass.Split('.').Last())
                         ? GraphExtractor.Props(asset, normal)
                         : SavedProperties(asset, (JArray)saved, opaqueProperties, diagnostics);
+                    if (keys != null) { properties["TransformParameterNamesAndCurves"] = keys; summarized = true; }
                     references = References(asset, saved, ref referenceBudget);
                     var fieldCounts = ((JArray)saved).OfType<JObject>().GroupBy(field => field.Value<string>("Name") ?? "").ToDictionary(group => group.Key, group => group.Count());
                     foreach (var property in (JArray)saved) {
@@ -220,9 +222,9 @@ static class AssetExtractor {
             ["actorNames"] = ActorNames(asset),
             ["actorCandidates"] = ActorCandidates(asset),
             ["actorCandidatesComplete"] = ActorCandidatesComplete(asset),
-            ["coverage"] = new JArray("Serialized package objects and tagged properties only. Typed object-reference links are bounded to 128 per object and 8,192 per package; soft/native references and custom mounts are unresolved.",
+            ["coverage"] = new JArray(new string?[] { "Serialized package objects and tagged properties only. Typed object-reference links are bounded to 128 per object and 8,192 per package; soft/native references and custom mounts are unresolved.",
                 "Native payloads are fingerprinted, not interpreted. Raw tagged fields are labeled and excluded from decoded property edits. Omitted defaults and external dependencies are unresolved.",
-                family == "mesh" ? "Saved collision arrays are preserved. Explicit convex vertices, triangle indices and transforms support a collision-only preview; native render/source geometry, materials, LODs and skin data remain unresolved." : family == "statetree" ? "Saved editor arrays and instanced struct types are preserved. Compiled runtime fields are separate; opaque property bags and custom native payloads are unresolved." : family == "map" ? "External actor packages, sublevels and generated world data are not included in this package inventory." : "Geometry, textures and runtime behavior are not reconstructed."),
+                family == "mesh" ? "Saved collision arrays are preserved. Explicit convex vertices, triangle indices and transforms support a collision-only preview; native render/source geometry, materials, LODs and skin data remain unresolved." : family == "statetree" ? "Saved editor arrays and instanced struct types are preserved. Compiled runtime fields are separate; opaque property bags and custom native payloads are unresolved." : family == "map" ? "External actor packages, sublevels and generated world data are not included in this package inventory." : "Geometry, textures and runtime behavior are not reconstructed.", summarized ? "This animation has too many bone keys to list. Changes show a key count and fingerprint for each bone instead." : null }.Where(line => line != null)),
             ["cooked"] = asset.IsFilterEditorOnly
         };
     }

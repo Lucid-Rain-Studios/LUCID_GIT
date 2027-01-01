@@ -1,14 +1,16 @@
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { app } from 'electron'
-import type { LevelOverview, LevelShapes, MeshMaterials, NativeMeshGeometry, SurfaceMaterial } from '../blueprintTypes'
+import type { AnimationMeshes, AnimationReview, LevelOverview, LevelShapes, MeshMaterials, NativeMeshGeometry, SurfaceMaterial } from '../blueprintTypes'
 import { BlueprintReaderWorker } from './BlueprintReaderWorker'
 import { ueHeadlessService } from './UEHeadlessService'
 
 /** Above this a preview shape is simplified, so dense scans still open at once. */
 const MAX_PREVIEW_TRIANGLES = 150_000, MAX_TOTAL_VERTICES = 250_000, MAX_TOTAL_TRIANGLES = 500_000
 const MAX_ACTOR_FILES = 20_000
+const MAX_ANIMATED_TRIANGLES = 60_000
 
 /** An actor package that differs between the compared revisions: its repository paths and captured copies. */
 export interface LevelActorChange { paths: string[]; before?: string; after?: string }
@@ -89,6 +91,26 @@ export class FastGeometryService {
       if (list) await fs.writeFile(list, JSON.stringify(replacements))
       return await this.run({ geometry: 'materials', library: found.library, packages, mounts: await this.mounts(root, found.engine), size: size ?? (packages.length > 6 ? 512 : 1024), ...(detail ? { detail } : {}), ...(files ? { files } : {}), ...(held?.length ? { held } : {}), ...(list ? { replacements: list } : {}) }, root)
     } finally { if (directory) await fs.rm(directory, { recursive: true, force: true }).catch(() => {}) }
+  }
+
+  /** Bone motion of one or two captured copies of an animation. Their skeleton and mesh come from the files on disk. */
+  async animation(repo: string, file: string, clips: { before?: string; after?: string }, signal?: AbortSignal, meshes?: Record<string, string>): Promise<AnimationReview> {
+    const chosen = Object.entries(meshes ?? {})
+    if (chosen.length && !validPackages(chosen.flat(), 128)) throw new Error('Invalid mesh choice.')
+    const root = this.content(repo, file, 'Playback needs an animation inside an Unreal project.')
+    const found = await this.library('')
+    return this.run<AnimationReview>({ geometry: 'animation', ...(found ? { library: found.library } : {}), ...clips, ...(chosen.length ? { meshes } : {}), maxTriangles: MAX_ANIMATED_TRIANGLES, mounts: await this.mounts(root, found?.engine ?? root) }, clips.after ?? clips.before ?? root, signal)
+  }
+
+  /** Skeletal meshes of the project that use one of these skeletons. Short slices let other previews in between. */
+  async animationMeshes(repo: string, file: string, skeletons: string[], signal?: AbortSignal): Promise<AnimationMeshes> {
+    const root = this.content(repo, file, 'Meshes need an animation inside an Unreal project.')
+    if (!validPackages(skeletons, 8) || !skeletons.length) throw new Error('Invalid skeleton list.')
+    const found = await this.library(''), mounts = await this.mounts(root, found?.engine ?? root)
+    const roots = [root, ...(await pluginContent(path.join(root, '..', 'Plugins'))).map(([, folder]) => folder)]
+    const directory = path.join(app.getPath('userData'), 'animation-meshes'), index = path.join(directory, createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 32) + '.txt')
+    await fs.mkdir(directory, { recursive: true })
+    return this.run<AnimationMeshes>({ geometry: 'animation-meshes', skeletons, roots, index, seconds: 2, mounts }, root, signal)
   }
 
   /** Closer shapes of meshes on disk now, each up to its own number of triangles. */

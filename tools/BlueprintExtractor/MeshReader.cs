@@ -14,8 +14,8 @@ using UAssetAPI.UnrealTypes;
 /// </summary>
 static class MeshReader
 {
-    /// <summary>Uvs hold two values per triangle corner; Groups one material group per triangle.</summary>
-    public sealed record Mesh(float[] Positions, int[] Indices, int SourceTriangles = 0, float[]? Uvs = null, int[]? Groups = null, string[]? GroupNames = null)
+    /// <summary>Uvs hold two values per triangle corner; Groups one material group per triangle; Joints and Weights the four strongest bones per vertex.</summary>
+    public sealed record Mesh(float[] Positions, int[] Indices, int SourceTriangles = 0, float[]? Uvs = null, int[]? Groups = null, string[]? GroupNames = null, ushort[]? Joints = null, float[]? Weights = null)
     {
         public JObject ToJson() => new() { ["vertexCount"] = Positions.Length / 3, ["triangleCount"] = Indices.Length / 3, ["simplified"] = SourceTriangles > 0, ["sourceTriangles"] = SourceTriangles > 0 ? SourceTriangles : Indices.Length / 3,
             ["positions"] = Convert.ToBase64String(MemoryMarshal.AsBytes<float>(Positions)), ["indices"] = Convert.ToBase64String(MemoryMarshal.AsBytes<int>(Indices)) };
@@ -25,6 +25,8 @@ static class MeshReader
     static readonly byte[] Magic = [0xb7, 0x75, 0x63, 0x62], OldMagic = [0xc1, 0x83, 0x2a, 0x9e];
     static readonly object Gate = new();
     static string? library;
+    /// <summary>Whether compressed geometry can be read.</summary>
+    public static bool HasLibrary => library != null;
     static nint handle;
 
     [DllImport("oo2core", EntryPoint = "OodleLZ_Decompress")]
@@ -220,6 +222,18 @@ static class MeshReader
         return result;
     }
 
+    /// <summary>The most detailed saved mesh that carries bone weights, or null when none does.</summary>
+    public static Mesh? Skinned(string file, int maxTriangles)
+    {
+        Mesh? best = null; var seen = 0;
+        foreach (var payload in Payloads(file))
+        {
+            if (Parse(payload, false, true) is { Weights: not null } mesh && mesh.Indices.Length > (best?.Indices.Length ?? 0)) best = mesh;
+            if (++seen >= 32) break;
+        }
+        return best != null && best.Indices.Length / 3 > maxTriangles ? Simplify(best, maxTriangles, 2 / 3d) : best;
+    }
+
     static unsafe byte[]? Payload(byte[] bytes, int at, out int size)
     {
         size = 0;
@@ -248,7 +262,7 @@ static class MeshReader
     }
 
     /// <summary>A mesh description is a list of element tables, each with typed attribute columns.</summary>
-    static Mesh? Parse(byte[] data, bool surface)
+    static Mesh? Parse(byte[] data, bool surface, bool skin = false)
     {
         var at = 0;
         int Int() { var value = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(at)); at += 4; return value; }
@@ -271,8 +285,8 @@ static class MeshReader
         }
         try
         {
-            if (data.Length < 16 || Int() is < 1 or > 64 || BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) != 9 || Encoding.ASCII.GetString(data, 8, 8) != "Vertices") return ParseOld(data, surface);
-            float[]? positions = null; int[]? corners = null, triangles = null, group = null; float[]? uv = null; uint[]? alive = null; List<string>? groupNames = null;
+            if (data.Length < 16 || Int() is < 1 or > 64 || BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) != 9 || Encoding.ASCII.GetString(data, 8, 8) != "Vertices") return skin ? null : ParseOld(data, surface);
+            float[]? positions = null; int[]? corners = null, triangles = null, group = null; float[]? uv = null; uint[]? alive = null; List<string>? groupNames = null; ushort[]? joints = null; float[]? weights = null;
             at = 0;
             for (var tables = Count(64); tables > 0 && (triangles == null || surface); tables--)
             {
@@ -287,7 +301,33 @@ static class MeshReader
                     {
                         var name = Name(); int type = Count(16), extent = Count(); Count();
                         // Variable-length columns (skin weights) use another layout.
-                        if (extent == 0) throw new InvalidDataException("Unsupported mesh attribute.");
+                        if (extent == 0)
+                        {
+                            if (!skin || type > 4) throw new InvalidDataException("Unsupported mesh attribute.");
+                            var size = type switch { 0 => 16, 1 => 12, 2 => 8, _ => 4 };
+                            for (var layers = Count(64); layers > 0; layers--)
+                            {
+                                var wanted = table == "Vertices" && (name is "SkinWeights" or "SkinWeights-Default") && type == 4 && weights == null;
+                                var lists = new List<(int Start, int Count)>();
+                                for (var chunks = Count(); chunks > 0; chunks--)
+                                {
+                                    var stored = Count(); var from = at; at = checked(at + stored * size);
+                                    // Each chunk covers 256 rows: where each one starts, its length and its capacity.
+                                    var rows = Count(256); var starts = at; at += rows * 12;
+                                    if (at > data.Length) throw new InvalidDataException("Invalid mesh column.");
+                                    for (var row = 0; wanted && row < rows; row++)
+                                    {
+                                        int first = BitConverter.ToInt32(data, starts + row * 4), length = BitConverter.ToInt32(data, starts + (rows + row) * 4);
+                                        if (first < 0 || length < 0 || (long)first + length > stored) throw new InvalidDataException("Invalid mesh column.");
+                                        lists.Add((from + first * 4, length));
+                                    }
+                                }
+                                Count(); at += size;
+                                if (wanted) (joints, weights) = Strongest(data, lists);
+                            }
+                            at += size; Int();
+                            continue;
+                        }
                         var unit = 0;
                         for (var layers = Count(64); layers > 0; layers--)
                         {
@@ -318,9 +358,29 @@ static class MeshReader
                 }
             }
             Done:
-            return Build(positions, corners, triangles, alive, uv, group, groupNames);
+            if (Build(positions, corners, triangles, alive, uv, group, groupNames) is not { } built) return null;
+            return weights != null && weights.Length == built.Positions.Length / 3 * 4 ? built with { Joints = joints, Weights = weights } : built;
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException or IndexOutOfRangeException) { return null; }
+    }
+
+    /// <summary>The four strongest bones of every vertex, normalized. Each saved influence packs a bone index and a 16-bit weight.</summary>
+    static (ushort[], float[]) Strongest(byte[] data, List<(int Start, int Count)> lists)
+    {
+        var joints = new ushort[lists.Count * 4]; var weights = new float[lists.Count * 4];
+        for (var vertex = 0; vertex < lists.Count; vertex++)
+        {
+            var (start, count) = lists[vertex]; var total = 0f;
+            for (var i = 0; i < count; i++)
+            {
+                ushort bone = BitConverter.ToUInt16(data, start + i * 4 + 2); float weight = BitConverter.ToUInt16(data, start + i * 4);
+                for (var slot = vertex * 4; slot < vertex * 4 + 4; slot++) if (weight > weights[slot]) { (weights[slot], weight) = (weight, weights[slot]); (joints[slot], bone) = (bone, joints[slot]); }
+            }
+            for (var slot = vertex * 4; slot < vertex * 4 + 4; slot++) total += weights[slot];
+            if (total > 0) for (var slot = vertex * 4; slot < vertex * 4 + 4; slot++) weights[slot] /= total;
+            else weights[vertex * 4] = 1;
+        }
+        return (joints, weights);
     }
 
     /// <summary>Unreal Engine 4 layout. Polygons list their corners, or none in later versions, which save the triangles last.</summary>
@@ -404,12 +464,12 @@ static class MeshReader
         var span = Math.Max(1e-3f, Math.Max(max[0] - min[0], Math.Max(max[1] - min[1], max[2] - min[2])));
         for (var grid = Math.Clamp((int)Math.Sqrt(maxTriangles) * 2, 8, 512); ; grid = (int)(grid * step))
         {
-            var cells = new Dictionary<(int, int, int), int>(); var positions = new List<float>(); var remap = new int[mesh.Positions.Length / 3];
+            var cells = new Dictionary<(int, int, int), int>(); var positions = new List<float>(); var kept = new List<int>(); var remap = new int[mesh.Positions.Length / 3];
             for (var i = 0; i < remap.Length; i++)
             {
                 float x = mesh.Positions[i * 3], y = mesh.Positions[i * 3 + 1], z = mesh.Positions[i * 3 + 2];
                 var cell = ((int)((x - min[0]) / span * grid), (int)((y - min[1]) / span * grid), (int)((z - min[2]) / span * grid));
-                if (!cells.TryGetValue(cell, out var index)) { cells[cell] = index = positions.Count / 3; positions.Add(x); positions.Add(y); positions.Add(z); }
+                if (!cells.TryGetValue(cell, out var index)) { cells[cell] = index = positions.Count / 3; kept.Add(i); positions.Add(x); positions.Add(y); positions.Add(z); }
                 remap[i] = index;
             }
             var indices = new List<int>(); var uvs = new List<float>(); var groups = new List<int>(); var seen = new HashSet<(int, int, int)>();
@@ -425,7 +485,8 @@ static class MeshReader
                     if (mesh.Groups != null) groups.Add(mesh.Groups[i / 3]);
                 }
             }
-            if (indices.Count / 3 <= maxTriangles || grid <= 4) return new Mesh(positions.ToArray(), indices.ToArray(), mesh.Indices.Length / 3, mesh.Uvs == null ? null : uvs.ToArray(), mesh.Groups == null ? null : groups.ToArray(), mesh.GroupNames);
+            if (indices.Count / 3 <= maxTriangles || grid <= 4) return new Mesh(positions.ToArray(), indices.ToArray(), mesh.Indices.Length / 3, mesh.Uvs == null ? null : uvs.ToArray(), mesh.Groups == null ? null : groups.ToArray(), mesh.GroupNames,
+                mesh.Joints == null ? null : kept.SelectMany(i => mesh.Joints[(i * 4)..(i * 4 + 4)]).ToArray(), mesh.Weights == null ? null : kept.SelectMany(i => mesh.Weights[(i * 4)..(i * 4 + 4)]).ToArray());
         }
     }
 
